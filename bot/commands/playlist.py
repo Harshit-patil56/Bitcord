@@ -6,6 +6,7 @@ import logging
 from typing import Optional
 
 import discord
+from bot.audio.encrypted_voice import BitcordVoiceClient
 from discord import app_commands
 from discord.ext import commands
 
@@ -152,7 +153,7 @@ class PlaylistCog(commands.Cog):
         # Connect to voice if needed
         if not interaction.guild.voice_client:
             if interaction.user.voice:
-                await interaction.user.voice.channel.connect(self_deaf=True)
+                await interaction.user.voice.channel.connect(cls=BitcordVoiceClient, self_deaf=True)
             else:
                 return await interaction.response.send_message("You must be in a voice channel to play music.", ephemeral=True)
 
@@ -255,7 +256,7 @@ class PlaylistCog(commands.Cog):
 
         if not ctx.guild.voice_client:
             if ctx.author.voice:
-                await ctx.author.voice.channel.connect(self_deaf=True)
+                await ctx.author.voice.channel.connect(cls=BitcordVoiceClient, self_deaf=True)
             else:
                 return await ctx.send("You must be in a voice channel to play music.")
 

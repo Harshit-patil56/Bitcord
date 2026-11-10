@@ -11,13 +11,15 @@ from discord import app_commands
 from discord.ext import commands
 
 from bot.audio.player import GuildPlayer
+from bot.audio.encrypted_voice import BitcordVoiceClient
 from bot.audio.metadata import MetadataExtractor
 from bot.audio.source import AudioTrack, SourceType
 from bot.audio.queue import LoopMode
 from bot.utils.embeds import EmbedFactory
+from bot.utils.playback_errors import playback_error_message
 from bot.discord.permissions import (
     require_permission, PermissionLevel, check_command_channel,
-    require_prefix_permission, is_in_prefix_command_channel
+    require_prefix_permission, is_in_prefix_command_channel, get_user_permission
 )
 
 logger = logging.getLogger(__name__)
@@ -40,6 +42,22 @@ class NowPlayingView(discord.ui.View):
         super().__init__(timeout=180)
         self.player = player
         self.original_interaction = interaction
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        """Apply DJ permissions and voice membership to the playback buttons too."""
+        if not interaction.guild or not isinstance(interaction.user, discord.Member):
+            await interaction.response.send_message('Use playback controls in your server.', ephemeral=True)
+            return False
+        config = interaction.client.config
+        if get_user_permission(interaction.user, config.dj_role_name) < PermissionLevel.DJ:
+            await interaction.response.send_message('You need the DJ role to control playback.', ephemeral=True)
+            return False
+        voice_client = interaction.guild.voice_client
+        member_voice = interaction.user.voice
+        if not voice_client or not member_voice or member_voice.channel.id != voice_client.channel.id:
+            await interaction.response.send_message('Join Bitcord\'s voice channel to control playback.', ephemeral=True)
+            return False
+        return True
 
     @discord.ui.button(label="Play/Pause", style=discord.ButtonStyle.primary, emoji="⏯️")
     async def toggle_playback(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -89,7 +107,7 @@ class PlaybackCog(commands.Cog):
 
         channel = interaction.user.voice.channel
         if not interaction.guild.voice_client:
-            await channel.connect(self_deaf=True)
+            await channel.connect(cls=BitcordVoiceClient, self_deaf=True)
             await interaction.response.send_message(f"🔊 Joined {channel.mention}")
         else:
             await interaction.guild.voice_client.move_to(channel)
@@ -124,7 +142,7 @@ class PlaybackCog(commands.Cog):
         # Connect to voice if not already connected
         if not interaction.guild.voice_client:
             if interaction.user.voice:
-                await interaction.user.voice.channel.connect(self_deaf=True)
+                await interaction.user.voice.channel.connect(cls=BitcordVoiceClient, self_deaf=True)
             else:
                 return await interaction.followup.send("You must be in a voice channel to use /play.")
 
@@ -163,7 +181,34 @@ class PlaybackCog(commands.Cog):
             import re
             clean_err = re.sub(r'\x1b\[[0-9;]*[a-zA-Z]', '', str(e)).strip()
             logger.error(f"Error playing track: {clean_err}")
-            return await interaction.followup.send(f"❌ Error playing track: {clean_err}")
+            return await interaction.followup.send(f"❌ {playback_error_message(e)}", suppress_embeds=True)
+
+    @app_commands.command(name="soundcheck", description="Play a quiet six-second chime to test the bot's voice audio")
+    @is_in_command_channel()
+    async def soundcheck_cmd(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True)
+        if not interaction.guild or not interaction.user.voice:
+            return await interaction.followup.send('Join a voice channel first.', ephemeral=True)
+        channel = interaction.user.voice.channel
+        vc = interaction.guild.voice_client
+        if vc and vc.channel.id != channel.id:
+            return await interaction.followup.send('Join the voice channel Bitcord is already in.', ephemeral=True)
+        if vc and (vc.is_playing() or vc.is_paused()):
+            return await interaction.followup.send('Stop the current track before running the sound check.', ephemeral=True)
+        try:
+            if not vc:
+                await channel.connect(cls=BitcordVoiceClient, self_deaf=True)
+            path = self.bot.config.playlists_directory / 'diagnostics' / 'voice-test.wav'
+            if not path.is_file():
+                return await interaction.followup.send('The server test audio is missing. Contact the bot owner.', ephemeral=True)
+            track = AudioTrack(title='Bitcord sound check', duration=6,
+                source_type=SourceType.LOCAL_FILE, source_uri=str(path),
+                requester_id=interaction.user.id, requester_name=interaction.user.display_name)
+            await self.get_player(interaction.guild_id).play(track)
+            await interaction.followup.send('Playing a quiet six-second chime. No YouTube connection is used.', ephemeral=True)
+        except Exception as error:
+            logger.error('Sound check failed: %s', error)
+            await interaction.followup.send(f'❌ {playback_error_message(error)}', ephemeral=True, suppress_embeds=True)
 
     @app_commands.command(name="pause", description="Pause current playback")
     @require_permission(PermissionLevel.DJ)
@@ -318,7 +363,7 @@ class PlaybackCog(commands.Cog):
             return await ctx.send("You are not in a voice channel.")
         channel = ctx.author.voice.channel
         if not ctx.guild.voice_client:
-            await channel.connect(self_deaf=True)
+            await channel.connect(cls=BitcordVoiceClient, self_deaf=True)
             await ctx.send(f"🔊 Joined {channel.mention}")
         else:
             await ctx.guild.voice_client.move_to(channel)
@@ -349,7 +394,7 @@ class PlaybackCog(commands.Cog):
         """Adds a track to the queue and begins playback."""
         if not ctx.guild.voice_client:
             if ctx.author.voice:
-                await ctx.author.voice.channel.connect(self_deaf=True)
+                await ctx.author.voice.channel.connect(cls=BitcordVoiceClient, self_deaf=True)
             else:
                 return await ctx.send("You must be in a voice channel to use play.")
 
@@ -388,7 +433,7 @@ class PlaybackCog(commands.Cog):
             import re
             clean_err = re.sub(r'\x1b\[[0-9;]*[a-zA-Z]', '', str(e)).strip()
             logger.error(f"Error playing track: {clean_err}")
-            return await ctx.send(f"❌ Error playing track: {clean_err}")
+            return await ctx.send(f"❌ {playback_error_message(e)}", suppress_embeds=True)
 
     @commands.command(name="pause")
     @require_prefix_permission(PermissionLevel.DJ)

@@ -19,8 +19,17 @@ import yt_dlp
 from .source import AudioTrack, SourceType
 from .queue import PlaybackQueue, LoopMode
 from .voice import VoiceManager
+from .diagnostics import MeteredVolumeTransformer
+from .encrypted_voice import BitcordVoiceClient
 
 logger = logging.getLogger(__name__)
+
+
+def music_encoder_options(channel) -> Dict[str, Any]:
+    """Use the voice channel's available bitrate with full-band music encoding."""
+    bitrate = max(16, min(384, int(channel.bitrate) // 1000))
+    return dict(application='audio', bitrate=bitrate, bandwidth='full',
+                signal_type='music', fec=True, expected_packet_loss=0.05)
 
 def get_ytdlp_cmd() -> List[str]:
     """
@@ -97,13 +106,12 @@ class YTDLPPipeAudio(discord.FFmpegPCMAudio):
             '--quiet',
             '--no-warnings',
             '--remote-components', 'ejs:github',
-            '--extractor-args', 'youtube:player_client=android,ios,mweb,web',
         ]
         cookie_file = find_cookie_file()
         if cookie_file:
             cmd.extend(['--cookies', str(cookie_file)])
         else:
-            logger.warning("No cookies.txt found! Using mobile clients to bypass YouTube bot detection.")
+            logger.info("No YouTube cookies configured; account-restricted videos are unavailable.")
         try:
             from yt_dlp.networking.impersonate import ImpersonateTarget
             cmd.extend(['--impersonate', 'chrome'])
@@ -119,9 +127,29 @@ class YTDLPPipeAudio(discord.FFmpegPCMAudio):
         self.ytdl_process = subprocess.Popen(
             cmd,
             stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL
+            stderr=subprocess.PIPE
         )
+        self.download_errors = collections.deque(maxlen=8)
+        self.stderr_thread = threading.Thread(target=self._read_download_errors, daemon=True)
+        self.stderr_thread.start()
         super().__init__(self.ytdl_process.stdout, pipe=True, before_options=before_options, options=options)
+
+    def _read_download_errors(self):
+        for line in self.ytdl_process.stderr:
+            self.download_errors.append(line.decode('utf-8', errors='replace').strip()[:2048])
+
+    def read(self):
+        data = super().read()
+        if not data and self.ytdl_process:
+            try:
+                code = self.ytdl_process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                code = self.ytdl_process.poll()
+            if code not in (None, 0):
+                self.stderr_thread.join(timeout=0.5)
+                detail = ' '.join(self.download_errors) or f'yt-dlp exited with status {code}'
+                raise RuntimeError(f'YouTube audio download failed: {detail}')
+        return data
 
     def cleanup(self):
         super().cleanup()
@@ -149,6 +177,8 @@ class BufferedAudioSource(discord.AudioSource):
         self.buffer = queue.Queue(maxsize=10 * self.chunks_per_sec)
         self.stopped = threading.Event()
         self.finished = threading.Event()
+        self.ready = threading.Event()
+        self.reader_error = None
         self._in_underflow = False
         self._underflow_count = 0
         
@@ -162,23 +192,28 @@ class BufferedAudioSource(discord.AudioSource):
                 data = self.original.read()
                 if not data:
                     self.finished.set()
+                    self.ready.set()
                     break
                 while not self.stopped.is_set():
                     try:
                         self.buffer.put(data, timeout=0.1)
+                        if self.buffer.qsize() >= self.prebuffer_chunks:
+                            self.ready.set()
                         break
                     except queue.Full:
                         continue
             except Exception as e:
+                self.reader_error = e
                 logger.error(f"Error in buffered reader: {e}")
                 self.finished.set()
+                self.ready.set()
                 break
 
     def read(self) -> bytes:
         if self.stopped.is_set():
             return b''
         try:
-            chunk = self.buffer.get(timeout=0.05 if not self.finished.is_set() else 0.01)
+            chunk = self.buffer.get_nowait()
             if self._in_underflow:
                 logger.debug(f"Audio buffer recovered after {self._underflow_count} silence frames")
                 self._in_underflow = False
@@ -186,6 +221,8 @@ class BufferedAudioSource(discord.AudioSource):
             return chunk
         except queue.Empty:
             if self.finished.is_set():
+                if self.reader_error:
+                    raise self.reader_error
                 return b''
             # Underflow fallback: send silence frame instead of blocking to preserve audio clock timing
             if not self._in_underflow:
@@ -198,6 +235,7 @@ class BufferedAudioSource(discord.AudioSource):
 
     def cleanup(self):
         self.stopped.set()
+        self.ready.set()
         if hasattr(self.original, 'cleanup'):
             self.original.cleanup()
 
@@ -272,11 +310,6 @@ class GuildPlayer:
             'default_search': 'ytsearch',
             'source_address': '0.0.0.0',
             'remote_components': ['ejs:github'],
-            'extractor_args': {
-                'youtube': {
-                    'player_client': ['android', 'ios', 'mweb', 'web']
-                }
-            }
         }
 
         if cookie_file:
@@ -292,29 +325,13 @@ class GuildPlayer:
 
         def extract():
             opts = dict(ydl_options)
-            try:
-                with yt_dlp.YoutubeDL(opts) as ydl:
-                    info = ydl.extract_info(target, download=False)
-                    if info and 'entries' in info:
-                        info = info['entries'][0]
-                    return info
-            except Exception as e:
-                # If extraction failed and we used cookies, the cookies may be expired or flagged by YouTube.
-                # Automatically retry without cookies using the android/ios clients.
-                if 'cookiefile' in opts:
-                    logger.warning(f"YouTube extraction with cookies failed ({e}). Retrying without cookies using mobile client...")
-                    opts.pop('cookiefile', None)
-                    opts['extractor_args'] = {
-                        'youtube': {
-                            'player_client': ['android', 'ios', 'mweb']
-                        }
-                    }
-                    with yt_dlp.YoutubeDL(opts) as ydl:
-                        info = ydl.extract_info(target, download=False)
-                        if info and 'entries' in info:
-                            info = info['entries'][0]
-                        return info
-                raise
+            # Let yt-dlp choose supported clients for this authentication state.
+            # Retain cookies on failures: anonymous retries cannot access restricted videos.
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(target, download=False)
+                if info and 'entries' in info:
+                    info = info['entries'][0]
+                return info
 
         info = await asyncio.to_thread(extract)
         if info:
@@ -367,10 +384,19 @@ class GuildPlayer:
                         options=ffmpeg_options
                     )
                     audio_source = BufferedAudioSource(raw_source, prebuffer_seconds=2.0)
+                    # Fill the buffer before starting Discord's 20 ms audio clock.
+                    # Keep the event loop responsive while the source starts.
+                    if not await asyncio.to_thread(audio_source.ready.wait, 15.0):
+                        audio_source.cleanup()
+                        raise TimeoutError("Audio stream did not become ready within 15 seconds")
+                    if audio_source.buffer.empty():
+                        error = audio_source.reader_error or RuntimeError('YouTube returned no playable audio')
+                        audio_source.cleanup()
+                        raise error
                 else:
                     raise ValueError(f"Unknown source type: {track.source_type}")
                 
-                volume_transformer = discord.PCMVolumeTransformer(audio_source, volume=self.volume)
+                volume_transformer = MeteredVolumeTransformer(audio_source, volume=self.volume)
 
                 # Create a generation-scoped callback.  When play_track() is
                 # called again (skip, previous, seek, etc.) the generation
@@ -383,7 +409,12 @@ class GuildPlayer:
                         return
                     self._playback_finished(error)
 
-                vc.play(volume_transformer, after=after_callback)
+                encoder_options = music_encoder_options(vc.channel)
+                if isinstance(vc, BitcordVoiceClient):
+                    await vc.wait_for_encryption()
+                vc.play(volume_transformer, after=after_callback, **encoder_options)
+                logger.info("Music encoder: 48 kHz stereo, %s kbps Opus, full bandwidth",
+                            encoder_options['bitrate'])
                 self.state = PlayerState.PLAYING
                 logger.info(f"Now playing: '{track.title}' [{track.source_type.name}] in {self.guild_str}")
 
@@ -396,6 +427,7 @@ class GuildPlayer:
                 logger.error(f"Error playing track {track.title}: {e}")
                 self.state = PlayerState.ERROR
                 asyncio.run_coroutine_threadsafe(self._advance_queue(), self.bot.loop)
+                raise
 
     def _playback_finished(self, error: Optional[Exception]):
         """Callback invoked by discord.py when playback finishes naturally."""
@@ -538,11 +570,6 @@ class GuildPlayer:
             'verbose': is_verbose,
             'no_warnings': not is_verbose,
             'remote_components': ['ejs:github'],
-            'extractor_args': {
-                'youtube': {
-                    'player_client': ['android', 'ios', 'mweb', 'web']
-                }
-            }
         }
 
         if cookie_file:
@@ -556,21 +583,8 @@ class GuildPlayer:
         
         def extract():
             opts = dict(ydl_options)
-            try:
-                with yt_dlp.YoutubeDL(opts) as ydl:
-                    return ydl.extract_info(url, download=False)
-            except Exception as e:
-                if 'cookiefile' in opts:
-                    logger.warning(f"YouTube playlist extraction with cookies failed ({e}). Retrying without cookies using mobile client...")
-                    opts.pop('cookiefile', None)
-                    opts['extractor_args'] = {
-                        'youtube': {
-                            'player_client': ['android', 'ios', 'mweb']
-                        }
-                    }
-                    with yt_dlp.YoutubeDL(opts) as ydl:
-                        return ydl.extract_info(url, download=False)
-                raise
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                return ydl.extract_info(url, download=False)
 
         info = await asyncio.to_thread(extract)
         tracks = []

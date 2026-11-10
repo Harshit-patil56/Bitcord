@@ -16,6 +16,15 @@ class EventsCog(commands.Cog):
     async def cog_load(self):
         # Register global app command error handler on tree
         self.bot.tree.on_error = self.on_app_command_error
+        from bot.audio.diagnostics import write_voice_diagnostics
+        self._diagnostic_task = asyncio.create_task(write_voice_diagnostics(self.bot))
+
+    async def cog_unload(self):
+        self._diagnostic_task.cancel()
+        try:
+            await self._diagnostic_task
+        except asyncio.CancelledError:
+            pass
 
     @commands.Cog.listener()
     async def on_ready(self):

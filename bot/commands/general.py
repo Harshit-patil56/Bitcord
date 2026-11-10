@@ -31,7 +31,7 @@ class GeneralCog(commands.Cog):
         uptime_str = f"{hours}h {minutes}m {seconds}s"
 
         embed = discord.Embed(
-            title="🎵 Discord Music Bot",
+            title="🎵 Bitcord",
             description="A production-grade, self-hosted Discord music bot supporting local playlists and YouTube streaming.",
             color=discord.Color.blurple()
         )
@@ -46,7 +46,7 @@ class GeneralCog(commands.Cog):
     async def help(self, interaction: discord.Interaction):
         """Show the help overview embed."""
         embed = discord.Embed(
-            title="📖 Discord Music Bot - Command Overview",
+            title="📖 Bitcord - Command Overview",
             description="Use slash commands (`/`) to interact with the bot.",
             color=discord.Color.blue()
         )
@@ -111,7 +111,7 @@ class GeneralCog(commands.Cog):
         uptime_str = f"{hours}h {minutes}m {seconds}s"
 
         embed = discord.Embed(
-            title="🎵 Discord Music Bot",
+            title="🎵 Bitcord",
             description="A production-grade, self-hosted Discord music bot supporting local playlists and YouTube streaming.",
             color=discord.Color.blurple()
         )
@@ -127,7 +127,7 @@ class GeneralCog(commands.Cog):
         """Show the help overview embed (!help)."""
         prefix = getattr(getattr(self.bot, 'config', None), 'command_prefix', '!')
         embed = discord.Embed(
-            title="📖 Discord Music Bot - Command Overview",
+            title="📖 Bitcord - Command Overview",
             description=f"You can use slash commands (`/play`) or prefix commands (`{prefix}play`).",
             color=discord.Color.blue()
         )

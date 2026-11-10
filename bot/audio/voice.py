@@ -2,6 +2,7 @@ import logging
 from typing import Optional
 
 import discord
+from .encrypted_voice import BitcordVoiceClient
 
 logger = logging.getLogger(__name__)
 
@@ -26,7 +27,7 @@ class VoiceManager:
                 await voice_client.move_to(channel)
         else:
             logger.info(f"Connecting to voice channel '{channel.name}' in guild '{guild.name}' (ID: {guild.id})")
-            voice_client = await channel.connect(self_deaf=True)
+            voice_client = await channel.connect(cls=BitcordVoiceClient, self_deaf=True)
             
         return voice_client
 

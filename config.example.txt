@@ -1,5 +1,5 @@
 # ============================================================
-# Discord Music Bot — Configuration
+# Bitcord — Configuration
 # ============================================================
 # Copy this file to config.txt and fill in your values.
 # Lines starting with # are comments and will be ignored.

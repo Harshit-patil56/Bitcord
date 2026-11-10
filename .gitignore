@@ -4,7 +4,14 @@
 
 # Configuration (contains secrets)
 config.txt
+discord-token.txt
+*token*.txt
+release.tar.gz
+voice-fix.tar.gz
+*.tar.gz
+*.zip
 cookies.txt
+*cookies*.txt
 *.cookies
 /playlists/
 tests/
@@ -28,6 +35,21 @@ venv/
 env/
 .venv/
 .env
+.env.*
+!.env.example
+*.pem
+*.key
+*credentials*.json
+*service-account*.json
+
+# Retired, account-specific cloud migration helpers (kept locally only)
+/deploy/activate.ps1
+/deploy/startup.sh
+/deploy/bitcord.service
+/deploy/gcp_launcher.py
+/deploy/inspect_voice.py
+/deploy/sync_soundcheck.py
+/deploy/upload-youtube-cookies.ps1
 
 # IDE
 .vscode/

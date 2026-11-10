@@ -1,5 +1,5 @@
 """
-Entry point for running the Discord Music Bot.
+Entry point for running the Bitcord.
 """
 
 import argparse
@@ -21,7 +21,7 @@ logger = logging.getLogger("music_bot.main")
 def print_diagnostics(config: BotConfig, config_ok: bool) -> None:
     """Print startup diagnostics for the bot."""
     print("============================================")
-    print(f"Discord Music Bot v{__version__}")
+    print(f"Bitcord v{__version__}")
     print("============================================")
     print(f"Configuration:  {'OK' if config_ok else 'FAILED'}")
 
@@ -68,7 +68,7 @@ def handle_shutdown(signum, frame):
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Discord Music Bot")
+    parser = argparse.ArgumentParser(description="Bitcord")
     parser.add_argument("--setup", action="store_true", help="Run the interactive setup wizard")
     parser.add_argument("--check-config", action="store_true", help="Check configuration and print diagnostics")
     parser.add_argument("--config", type=str, default="config.txt", help="Path to configuration file")
@@ -134,7 +134,7 @@ def main() -> None:
         print("Warning: FFmpeg was not found in PATH. Audio playback will fail if FFmpeg is not installed.")
 
     print_diagnostics(config, config_ok)
-    logger.info("Starting Discord Music Bot...")
+    logger.info("Starting Bitcord...")
 
     from bot import create_bot
     bot = create_bot(config)

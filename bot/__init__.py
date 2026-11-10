@@ -42,6 +42,8 @@ class MusicBot(commands.Bot):
 
     async def setup_hook(self):
         """Initializes services, loads extensions, and syncs application commands."""
+        from bot.branding import apply_branding
+        await apply_branding(self)
         logger.info("Setting up MusicBot services...")
 
         # Initialize playlist manager

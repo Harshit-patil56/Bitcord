@@ -8,7 +8,7 @@ from getpass import getpass
 from typing import Dict, Any, Optional
 
 FULL_CONFIG_TEMPLATE = """# ============================================================
-# Discord Music Bot — Configuration
+# Bitcord — Configuration
 # ============================================================
 # Lines starting with # are comments and will be ignored.
 # Environment variables override these values (use UPPERCASE key names).
@@ -145,7 +145,7 @@ class SetupWizard:
             config_path: Path to the configuration file to write.
         """
         config_path = Path(config_path)
-        print("=== Discord Music Bot Setup Wizard ===")
+        print("=== Bitcord Setup Wizard ===")
         print("This wizard will help you create or update your config.txt file.\n")
 
         existing_config = {}
