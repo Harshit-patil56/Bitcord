@@ -13,6 +13,9 @@ encrypted voice support. Run it on your own Windows PC without a cloud account.
   voice channel's bitrate, including 128 kbps when the channel supports it.
 - DJ controls, administrators' access, and a local `/soundcheck` chime.
 - Background startup, status and stop commands on Windows.
+- A live Discord player panel with artwork, progress, transport, volume, shuffle,
+  repeat, queue and similar-song controls.
+- Autoplay queues up to three related YouTube songs after manually requested tracks.
 
 ## Windows quick start
 
@@ -36,6 +39,8 @@ access and may take a few minutes. If WinGet is unavailable, install Microsoft's
 App Installer or install those three tools manually and reopen PowerShell.
 
 Join a voice channel and try `/soundcheck`, followed by `/play song name`.
+Playing a track opens the live player panel automatically. Use `/control` to
+reopen it and `/nowplaying` to refresh it.
 The bot applies the Bitcord name and included avatar on its first login.
 Set the application name separately in the Developer Portal.
 
@@ -73,6 +78,29 @@ configuration values. For manual Python startup, put the bot token in
 Standard members can queue music. Members with the configured DJ role and server
 administrators can control playback. The Play/Pause button also requires DJ
 permissions and membership in Bitcord's voice channel.
+
+## Similar songs and autoplay
+
+Autoplay is on by default. When a YouTube song starts, Bitcord looks for related
+music in its YouTube Mix, with an artist-search fallback. Up to three suggestions
+are marked **Recommended** and queued after your own requests. It filters recent
+duplicates, live streams and short clips. Recommendation quality depends on what
+YouTube returns; this is not an analysis of the recording's sound.
+
+DJs can use the panel's **Autoplay** button or `/autoplay enabled:false` to turn it
+off and remove upcoming recommendations. Requested songs stay in the queue.
+`/autoplay enabled:true` turns it back on. This toggle applies to the current
+server session; set `AUTOPLAY=false` in `config.txt` to change the startup default.
+Local files do not generate recommendations. Discovery runs in the background;
+if it fails, music already playing continues normally. Stop and Leave cancel it.
+
+The panel offers Previous, Pause/Resume, Next, Stop, Shuffle, Repeat, Autoplay,
+volume down/up, Queue, Similar Songs and Refresh. DJs control playback;
+listeners in the same voice channel can browse Queue/Similar Songs and refresh.
+Panel volume buttons stay within 0–100%; `/volume` retains its existing range.
+The panel reuses one message per channel and updates playback progress regularly.
+It is inspired by familiar music-player controls, including
+[Rythm's control panel](https://docs.rythm.fm/commands/), with Bitcord branding.
 
 Put local MP3, FLAC, OGG or WAV files in subfolders of `playlists`.
 Keep volume at or below 100% to avoid clipping. A higher channel bitrate cannot
@@ -115,6 +143,8 @@ python deploy/verify_audio.py
 python deploy/verify_encrypted_voice.py
 python deploy/verify_youtube.py
 python deploy/verify_controls.py
+python deploy/verify_autoplay.py
+python deploy/verify_panel.py
 python deploy/check_release.py
 ```
 

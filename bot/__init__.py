@@ -40,6 +40,15 @@ class MusicBot(commands.Bot):
         self.state_manager: Optional[StateManager] = None
         self.youtube_service: Optional[YouTubeService] = None
 
+    async def close(self):
+        for player in list(self._players.values()):
+            try:
+                await player.destroy()
+            except Exception:
+                logger.debug('Player cleanup failed during shutdown.', exc_info=True)
+        self._players.clear()
+        await super().close()
+
     async def setup_hook(self):
         """Initializes services, loads extensions, and syncs application commands."""
         from bot.branding import apply_branding

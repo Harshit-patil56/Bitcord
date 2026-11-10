@@ -45,6 +45,7 @@ class BotConfig:
     log_backup_count: int = 5
     command_prefix: str = '!'
     loop_mode: str = 'off'
+    autoplay: bool = True
 
     @property
     def playlists_dir(self) -> str:
@@ -104,7 +105,7 @@ def load_config(file_path: Path | str) -> BotConfig:
         'LOG_TO_FILE', 'LOG_TO_CONSOLE', 'LOG_DISCORD_INTERNALS',
         'LOG_COMMANDS', 'LOG_YTDLP_VERBOSE', 'LOG_AUDIO_BUFFER',
         'LOG_ROTATION_MB', 'LOG_BACKUP_COUNT', 'MAX_HISTORY_SIZE',
-        'DATA_DIRECTORY'
+        'DATA_DIRECTORY', 'AUTOPLAY'
     ]
     for env_key in env_keys:
         val = os.getenv(env_key)
@@ -156,7 +157,7 @@ def load_config(file_path: Path | str) -> BotConfig:
 
     # Boolean fields
     for bool_key in [
-        'auto_leave', 'log_to_file', 'log_to_console', 'log_discord_internals',
+        'auto_leave', 'autoplay', 'log_to_file', 'log_to_console', 'log_discord_internals',
         'log_commands', 'log_ytdlp_verbose', 'log_audio_buffer'
     ]:
         if bool_key in config_dict:

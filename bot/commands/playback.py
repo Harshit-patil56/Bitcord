@@ -19,7 +19,7 @@ from bot.utils.embeds import EmbedFactory
 from bot.utils.playback_errors import playback_error_message
 from bot.discord.permissions import (
     require_permission, PermissionLevel, check_command_channel,
-    require_prefix_permission, is_in_prefix_command_channel, get_user_permission
+    require_prefix_permission, is_in_prefix_command_channel
 )
 
 logger = logging.getLogger(__name__)
@@ -35,54 +35,7 @@ def is_in_command_channel():
 
 
 
-class NowPlayingView(discord.ui.View):
-    """Interactive view for playback controls on Now Playing embeds."""
-
-    def __init__(self, player: GuildPlayer, interaction: discord.Interaction):
-        super().__init__(timeout=180)
-        self.player = player
-        self.original_interaction = interaction
-
-    async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        """Apply DJ permissions and voice membership to the playback buttons too."""
-        if not interaction.guild or not isinstance(interaction.user, discord.Member):
-            await interaction.response.send_message('Use playback controls in your server.', ephemeral=True)
-            return False
-        config = interaction.client.config
-        if get_user_permission(interaction.user, config.dj_role_name) < PermissionLevel.DJ:
-            await interaction.response.send_message('You need the DJ role to control playback.', ephemeral=True)
-            return False
-        voice_client = interaction.guild.voice_client
-        member_voice = interaction.user.voice
-        if not voice_client or not member_voice or member_voice.channel.id != voice_client.channel.id:
-            await interaction.response.send_message('Join Bitcord\'s voice channel to control playback.', ephemeral=True)
-            return False
-        return True
-
-    @discord.ui.button(label="Play/Pause", style=discord.ButtonStyle.primary, emoji="⏯️")
-    async def toggle_playback(self, interaction: discord.Interaction, button: discord.ui.Button):
-        voice_client = interaction.guild.voice_client
-        if not voice_client:
-            return await interaction.response.send_message("Not connected to voice.", ephemeral=True)
-
-        if voice_client.is_paused():
-            await self.player.resume()
-            await interaction.response.send_message("▶️ Resumed playback.", ephemeral=True)
-        elif voice_client.is_playing():
-            await self.player.pause()
-            await interaction.response.send_message("⏸️ Paused playback.", ephemeral=True)
-        else:
-            await interaction.response.send_message("Nothing is playing.", ephemeral=True)
-
-    @discord.ui.button(label="Skip", style=discord.ButtonStyle.secondary, emoji="⏭️")
-    async def skip_track(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await self.player.skip()
-        await interaction.response.send_message("⏭️ Skipped track.", ephemeral=True)
-
-    @discord.ui.button(label="Stop", style=discord.ButtonStyle.danger, emoji="⏹️")
-    async def stop_playback(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await self.player.stop()
-        await interaction.response.send_message("⏹️ Playback stopped and queue cleared.", ephemeral=True)
+from bot.ui.player_panel import NowPlayingView, show_player_panel
 
 
 class PlaybackCog(commands.Cog):
@@ -97,6 +50,17 @@ class PlaybackCog(commands.Cog):
             self.bot._players[guild_id] = GuildPlayer(self.bot, guild_id)
             self.bot._players[guild_id].volume = getattr(self.bot.config, 'default_volume', 75) / 100.0
         return self.bot._players[guild_id]
+
+    async def open_panel(self, channel, player):
+        try:
+            await show_player_panel(player, channel)
+        except discord.HTTPException:
+            logger.info('Cannot display the player panel; check Send Messages and Embed Links permissions.')
+
+    @commands.command(name='control', aliases=['controls'])
+    @is_in_prefix_command_channel()
+    async def control_prefix(self, ctx: commands.Context):
+        await self.open_panel(ctx.channel, self.get_player(ctx.guild.id))
 
     @app_commands.command(name="join", description="Connect the bot to your current voice channel")
     @is_in_command_channel()
@@ -157,6 +121,7 @@ class PlaybackCog(commands.Cog):
             track.requester_id = interaction.user.id
             track.requester_name = interaction.user.display_name
             await player.play(track)
+            await self.open_panel(interaction.channel, player)
             embed = EmbedFactory.track_added(track)
             return await interaction.followup.send(embed=embed)
 
@@ -168,6 +133,7 @@ class PlaybackCog(commands.Cog):
                     requester_id=interaction.user.id,
                     requester_name=interaction.user.display_name
                 )
+                await self.open_panel(interaction.channel, player)
                 return await interaction.followup.send(f"✅ Added **{len(tracks)}** tracks from YouTube playlist to queue.")
             else:
                 track = await player.play_youtube(
@@ -175,6 +141,7 @@ class PlaybackCog(commands.Cog):
                     requester_id=interaction.user.id,
                     requester_name=interaction.user.display_name
                 )
+                await self.open_panel(interaction.channel, player)
                 embed = EmbedFactory.track_added(track)
                 return await interaction.followup.send(embed=embed)
         except Exception as e:
@@ -305,9 +272,26 @@ class PlaybackCog(commands.Cog):
         if not track:
             return await interaction.response.send_message("Nothing is playing right now.", ephemeral=True)
 
-        embed = EmbedFactory.now_playing(track)
-        view = NowPlayingView(player, interaction)
-        await interaction.response.send_message(embed=embed, view=view)
+        await interaction.response.defer(ephemeral=True)
+        await self.open_panel(interaction.channel, player)
+        await interaction.followup.send('Player panel refreshed.', ephemeral=True)
+
+    @app_commands.command(name='control', description='Open Bitcord\'s live music player and queue controls')
+    @is_in_command_channel()
+    async def control_cmd(self, interaction: discord.Interaction):
+        if not interaction.guild:
+            return await interaction.response.send_message('Use /control in your server.', ephemeral=True)
+        await interaction.response.defer(ephemeral=True)
+        await self.open_panel(interaction.channel, self.get_player(interaction.guild_id))
+        await interaction.followup.send('Player controls are ready in this channel.', ephemeral=True)
+
+    @app_commands.command(name='autoplay', description='Automatically queue related songs after your requests')
+    @require_permission(PermissionLevel.DJ)
+    @is_in_command_channel()
+    async def autoplay_cmd(self, interaction: discord.Interaction, enabled: bool):
+        await interaction.response.defer(ephemeral=True)
+        await self.get_player(interaction.guild_id).set_autoplay(enabled)
+        await interaction.followup.send(f'Autoplay is {"on" if enabled else "off"}.', ephemeral=True)
 
     @app_commands.command(name="history", description="Show recently played tracks")
     @is_in_command_channel()
@@ -409,6 +393,7 @@ class PlaybackCog(commands.Cog):
             track.requester_id = ctx.author.id
             track.requester_name = ctx.author.display_name
             await player.play(track)
+            await self.open_panel(ctx.channel, player)
             embed = EmbedFactory.track_added(track)
             return await ctx.send(embed=embed)
 
@@ -420,6 +405,7 @@ class PlaybackCog(commands.Cog):
                     requester_id=ctx.author.id,
                     requester_name=ctx.author.display_name
                 )
+                await self.open_panel(ctx.channel, player)
                 return await ctx.send(f"✅ Added **{len(tracks)}** tracks from YouTube playlist to queue.")
             else:
                 track = await player.play_youtube(
@@ -427,6 +413,7 @@ class PlaybackCog(commands.Cog):
                     requester_id=ctx.author.id,
                     requester_name=ctx.author.display_name
                 )
+                await self.open_panel(ctx.channel, player)
                 embed = EmbedFactory.track_added(track)
                 return await ctx.send(embed=embed)
         except Exception as e:
@@ -522,8 +509,7 @@ class PlaybackCog(commands.Cog):
         track = await player.queue.current()
         if not track:
             return await ctx.send("Nothing is playing right now.")
-        embed = EmbedFactory.now_playing(track)
-        await ctx.send(embed=embed)
+        await self.open_panel(ctx.channel, player)
 
     @commands.command(name="history")
     @is_in_prefix_command_channel()

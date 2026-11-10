@@ -25,6 +25,8 @@ jobs:
       - run: python deploy/verify_encrypted_voice.py
       - run: python deploy/verify_youtube.py
       - run: python deploy/verify_controls.py
+      - run: python deploy/verify_autoplay.py
+      - run: python deploy/verify_panel.py
       - name: Parse Windows launcher
         if: runner.os == 'Windows'
         shell: pwsh

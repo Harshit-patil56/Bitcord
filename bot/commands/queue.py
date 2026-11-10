@@ -100,7 +100,7 @@ class QueueCog(commands.Cog):
     async def clear_queue(self, interaction: discord.Interaction):
         """Clears all upcoming tracks."""
         player = self.get_player(interaction.guild_id)
-        await player.queue.clear()
+        await player.clear_upcoming()
         await interaction.response.send_message("🗑️ Queue cleared.")
 
     @queue_group.command(name="shuffle", description="Shuffle the upcoming tracks in the queue")
@@ -166,7 +166,7 @@ class QueueCog(commands.Cog):
     async def clear_prefix(self, ctx: commands.Context):
         """Clears all upcoming tracks."""
         player = self.get_player(ctx.guild.id)
-        await player.queue.clear()
+        await player.clear_upcoming()
         await ctx.send("🗑️ Queue cleared.")
 
     @commands.command(name="shuffle")

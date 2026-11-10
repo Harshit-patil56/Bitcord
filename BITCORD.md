@@ -12,6 +12,18 @@ See [README.md](README.md) for setup, startup commands, permissions and authenti
 4. If the chime works but a song fails, try a public track, check the error and
    refresh `data/cookies.txt` when authentication is required.
 
+## Player controls and discovery
+
+Use `/control` (or `!control`) to open the live panel. `/play` opens it automatically.
+Queue, Similar Songs and Refresh are available to listeners in the bot's voice
+channel; changing playback requires the configured DJ role or administrator access.
+The panel is refreshed as playback changes and updates its progress while playing.
+
+Autoplay queues up to three recommendations after user requests. Turn it off using
+the panel or `/autoplay enabled:false`. Turning it off removes only upcoming
+recommendations. Stop/Leave cancels pending discovery. `/queue clear` keeps the
+current track and clears pending tracks, including recommendations in flight.
+
 `data/voice-diagnostics.json` contains audio frame counters, sampled levels,
 buffer depth and encryption readiness. It does not store audio or encryption
 keys. It can contain Discord guild/channel IDs, so keep it private.

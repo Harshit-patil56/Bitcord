@@ -24,24 +24,60 @@ class PlaybackQueue:
     async def add(self, track: AudioTrack) -> bool:
         """Adds a single track to the end of the queue."""
         async with self._lock:
-            if len(self._tracks) >= self.max_size:
-                return False
-            self._tracks.append(track)
-            if self.current_index == -1:
-                self.current_index = 0
-            return True
+            return self._insert(track)
+
+    def _insert(self, track):
+        # Discard consumed history only when room is needed; keep looped queues intact.
+        while len(self._tracks) >= self.max_size and self.current_index > 0 and self.loop_mode == LoopMode.OFF:
+            self._tracks.pop(0)
+            self.current_index -= 1
+        if len(self._tracks) >= self.max_size and not track.metadata.get('recommended'):
+            # Make room for a real request before rejecting it because autoplay filled the queue.
+            for index in range(len(self._tracks) - 1, self.current_index, -1):
+                if self._tracks[index].metadata.get('recommended'):
+                    self._tracks.pop(index)
+                    break
+        if len(self._tracks) >= self.max_size:
+            return False
+        position = len(self._tracks)
+        if not track.metadata.get('recommended'):
+            position = next((i for i in range(max(0, self.current_index + 1), len(self._tracks))
+                             if self._tracks[i].metadata.get('recommended')), position)
+        self._tracks.insert(position, track)
+        if self.current_index == -1:
+            self.current_index = 0
+        return True
 
     async def add_many(self, tracks: List[AudioTrack]) -> int:
         """Adds multiple tracks to the end of the queue."""
         async with self._lock:
             added = 0
             for track in tracks:
-                if len(self._tracks) >= self.max_size:
+                if self._insert(track):
+                    added += 1
+                else:
                     break
-                self._tracks.append(track)
-                added += 1
             if self.current_index == -1 and added > 0:
                 self.current_index = 0
+            return added
+
+    async def remove_recommendations(self):
+        async with self._lock:
+            split = max(0, self.current_index + 1)
+            self._tracks[split:] = [t for t in self._tracks[split:] if not t.metadata.get('recommended')]
+
+    async def clear_upcoming(self):
+        async with self._lock:
+            del self._tracks[max(0, self.current_index + 1):]
+
+    async def add_recommendations(self, tracks):
+        async with self._lock:
+            known = {t.source_uri for t in self._tracks}
+            added = 0
+            for track in tracks:
+                if track.source_uri not in known and self._insert(track):
+                    known.add(track.source_uri)
+                    added += 1
             return added
 
     async def remove(self, index: int) -> Optional[AudioTrack]:
@@ -86,8 +122,11 @@ class PlaybackQueue:
                 return
             
             upcoming_tracks = self._tracks[self.current_index + 1:]
-            random.shuffle(upcoming_tracks)
-            self._tracks = self._tracks[:self.current_index + 1] + upcoming_tracks
+            requested = [t for t in upcoming_tracks if not t.metadata.get('recommended')]
+            recommended = [t for t in upcoming_tracks if t.metadata.get('recommended')]
+            random.shuffle(requested)
+            random.shuffle(recommended)
+            self._tracks = self._tracks[:self.current_index + 1] + requested + recommended
 
     async def current(self) -> Optional[AudioTrack]:
         """Returns the currently playing track."""
@@ -96,13 +135,13 @@ class PlaybackQueue:
                 return self._tracks[self.current_index]
             return None
 
-    async def advance(self) -> Optional[AudioTrack]:
+    async def advance(self, force_next=False) -> Optional[AudioTrack]:
         """Advances to the next track, respecting the current loop mode."""
         async with self._lock:
             if not self._tracks:
                 return None
                 
-            if self.loop_mode == LoopMode.TRACK:
+            if self.loop_mode == LoopMode.TRACK and not force_next:
                 pass # current_index stays same
             elif self.loop_mode == LoopMode.QUEUE:
                 self.current_index = (self.current_index + 1) % len(self._tracks)

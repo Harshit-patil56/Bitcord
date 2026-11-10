@@ -21,6 +21,7 @@ from .queue import PlaybackQueue, LoopMode
 from .voice import VoiceManager
 from .diagnostics import MeteredVolumeTransformer
 from .encrypted_voice import BitcordVoiceClient
+from .recommendations import MusicRecommendations
 
 logger = logging.getLogger(__name__)
 
@@ -254,13 +255,96 @@ class GuildPlayer:
     def __init__(self, bot: discord.Client, guild_id: int):
         self.bot = bot
         self.guild_id = guild_id
-        self.queue = PlaybackQueue()
+        self.queue = PlaybackQueue(max_size=getattr(getattr(bot, 'config', None), 'max_queue_size', 100))
         self.voice_manager = VoiceManager(bot)
         self.volume: float = 1.0
         self.history: collections.deque = collections.deque(maxlen=100)
         self.state: PlayerState = PlayerState.IDLE
         self._play_lock = asyncio.Lock()
         self._play_generation: int = 0  # Monotonic counter to ignore stale callbacks
+        self.autoplay_enabled = getattr(getattr(bot, 'config', None), 'autoplay', True)
+        self.recommendations = MusicRecommendations(find_cookie_file())
+        self._recommendation_task = None
+        self._recommendation_epoch = 0
+        self.recommendation_status = 'Play a YouTube song to discover related music.'
+        self.panel = None
+        self._position_base = 0.0
+        self._position_started = time.monotonic()
+        self._current_track = None
+        self._advance_lock = asyncio.Lock()
+        self._skip_requested = False
+
+    @property
+    def position(self):
+        value = self._position_base
+        if self.state == PlayerState.PLAYING:
+            value += time.monotonic() - self._position_started
+        duration = self._current_track.duration if self._current_track else None
+        return min(value, duration) if duration else value
+
+    async def refresh_panel(self):
+        if self.panel:
+            try:
+                await self.panel.refresh()
+            except Exception:
+                logger.debug('Player panel could not refresh.', exc_info=True)
+
+    def _cancel_recommendations(self):
+        self._recommendation_epoch += 1
+        if self._recommendation_task and not self._recommendation_task.done():
+            self._recommendation_task.cancel()
+        self._recommendation_task = None
+
+    def schedule_recommendations(self, seed):
+        self._cancel_recommendations()
+        if not self.autoplay_enabled or seed.source_type != SourceType.YOUTUBE:
+            self.recommendation_status = ('Autoplay is off. Only requested tracks will play.' if not self.autoplay_enabled
+                                          else 'Related music is available for YouTube songs.')
+            return
+        epoch = self._recommendation_epoch
+        self.recommendation_status = 'Finding similar songs…'
+        self._recommendation_task = asyncio.create_task(self._fill_recommendations(seed, epoch))
+
+    async def _fill_recommendations(self, seed, epoch):
+        try:
+            upcoming = await self.queue.upcoming()
+            existing = sum(bool(t.metadata.get('recommended')) for t in upcoming)
+            if existing >= 3:
+                self.recommendation_status = 'Related songs are ready in the queue.'
+                return
+            candidates = await self.recommendations.find(seed, [*self.history, *upcoming], limit=3 - existing)
+            current = await self.queue.current()
+            if (epoch != self._recommendation_epoch or not self.autoplay_enabled
+                    or self.state not in (PlayerState.PLAYING, PlayerState.PAUSED)
+                    or not current or current.id != seed.id):
+                return
+            added = await self.queue.add_recommendations(candidates)
+            self.recommendation_status = (f'{added} related song(s) added after your requests.' if added
+                                          else 'No new related songs found. Your queue is unchanged.')
+        except asyncio.CancelledError:
+            return
+        except Exception as error:
+            logger.info('Song recommendations unavailable: %s', type(error).__name__)
+            self.recommendation_status = 'Recommendations are temporarily unavailable. Music continues normally.'
+        finally:
+            await self.refresh_panel()
+
+    async def set_autoplay(self, enabled):
+        self.autoplay_enabled = enabled
+        self._cancel_recommendations()
+        if not enabled:
+            await self.queue.remove_recommendations()
+            self.recommendation_status = 'Autoplay is off. Only requested tracks will play.'
+        else:
+            current = await self.queue.current()
+            if current and self.state in (PlayerState.PLAYING, PlayerState.PAUSED):
+                self.schedule_recommendations(current)
+        await self.refresh_panel()
+
+    async def clear_upcoming(self):
+        self._cancel_recommendations()
+        await self.queue.clear_upcoming()
+        await self.refresh_panel()
 
     @property
     def guild_str(self) -> str:
@@ -359,6 +443,7 @@ class GuildPlayer:
             if vc.is_playing() or vc.is_paused():
                 vc.stop()
 
+            audio_source = None
             try:
                 ffmpeg_options = '-vn'
                 before_options = ''
@@ -412,18 +497,32 @@ class GuildPlayer:
                 encoder_options = music_encoder_options(vc.channel)
                 if isinstance(vc, BitcordVoiceClient):
                     await vc.wait_for_encryption()
+                if current_gen != self._play_generation:
+                    raise RuntimeError('Playback was stopped while the track was loading.')
                 vc.play(volume_transformer, after=after_callback, **encoder_options)
                 logger.info("Music encoder: 48 kHz stereo, %s kbps Opus, full bandwidth",
                             encoder_options['bitrate'])
                 self.state = PlayerState.PLAYING
+                self._current_track = track
+                self._position_base = max(0, seek_seconds)
+                self._position_started = time.monotonic()
+                if seek_seconds == 0:
+                    if not track.metadata.get('recommended'):
+                        await self.queue.remove_recommendations()
+                    self.schedule_recommendations(track)
                 logger.info(f"Now playing: '{track.title}' [{track.source_type.name}] in {self.guild_str}")
 
                 # Update bot presence to show currently playing track
                 pm = getattr(self.bot, 'presence_manager', None)
                 if pm:
                     await pm.set_playing(track.title, track.artist, track.playlist_name)
+                await self.refresh_panel()
                 
             except Exception as e:
+                if current_gen != self._play_generation:
+                    if audio_source:
+                        audio_source.cleanup()
+                    raise RuntimeError('Playback was interrupted before this track could start.') from None
                 logger.error(f"Error playing track {track.title}: {e}")
                 self.state = PlayerState.ERROR
                 asyncio.run_coroutine_threadsafe(self._advance_queue(), self.bot.loop)
@@ -441,40 +540,61 @@ class GuildPlayer:
 
     async def _advance_queue(self):
         """Advances the queue and plays the next track."""
+        async with self._advance_lock:
+            await self._advance_queue_locked()
+
+    async def _advance_queue_locked(self):
+        if self.state == PlayerState.STOPPED:
+            return
+        # A quick skip can finish before related music has loaded.
+        task = self._recommendation_task
+        if not await self.queue.upcoming() and task and not task.done():
+            await task
+        if self.state == PlayerState.STOPPED:
+            return
         current = await self.queue.current()
         if current:
             self.history.append(current)
             
-        next_track = await self.queue.advance()
+        force_next = self._skip_requested
+        self._skip_requested = False
+        next_track = await self.queue.advance(force_next=force_next)
         if next_track:
             logger.info(f"Advancing to next track: '{next_track.title}' in {self.guild_str}")
             await self.play_track(next_track)
         else:
             logger.info(f"Queue reached end, entering IDLE state in {self.guild_str}")
             self.state = PlayerState.IDLE
+            self._cancel_recommendations()
+            self._position_base = 0
             # Revert bot presence to idle status
             pm = getattr(self.bot, 'presence_manager', None)
             if pm:
                 await pm.set_idle()
+            await self.refresh_panel()
 
     async def play(self, track: AudioTrack):
         """Adds a track to the queue and starts playing if idle."""
-        await self.queue.add(track)
+        if not await self.queue.add(track):
+            raise RuntimeError('The queue is full. Remove a track before adding more.')
         if self.state in (PlayerState.IDLE, PlayerState.STOPPED, PlayerState.ERROR):
             next_track = await self.queue.current()
             if next_track:
                 await self.play_track(next_track)
+        await self.refresh_panel()
 
     async def pause(self):
         """Pauses the current playback."""
         guild = self.bot.get_guild(self.guild_id)
         if guild and guild.voice_client and guild.voice_client.is_playing():
+            self._position_base = self.position
             guild.voice_client.pause()
             self.state = PlayerState.PAUSED
             logger.info(f"Playback paused in {self.guild_str}")
             pm = getattr(self.bot, 'presence_manager', None)
             if pm:
                 await pm.set_paused()
+            await self.refresh_panel()
 
     async def resume(self):
         """Resumes the paused playback."""
@@ -482,16 +602,23 @@ class GuildPlayer:
         if guild and guild.voice_client and guild.voice_client.is_paused():
             guild.voice_client.resume()
             self.state = PlayerState.PLAYING
+            self._position_started = time.monotonic()
             logger.info(f"Playback resumed in {self.guild_str}")
             # Restore playing presence with current track
             current = await self.queue.current()
             pm = getattr(self.bot, 'presence_manager', None)
             if pm and current:
                 await pm.set_playing(current.title, current.artist, current.playlist_name)
+            await self.refresh_panel()
 
     async def stop(self):
         """Stops playback and clears the queue."""
         self.state = PlayerState.STOPPED
+        self._skip_requested = False
+        self._play_generation += 1
+        self._cancel_recommendations()
+        self._position_base = 0
+        self._current_track = None
         guild = self.bot.get_guild(self.guild_id)
         if guild and guild.voice_client:
             guild.voice_client.stop()
@@ -500,11 +627,13 @@ class GuildPlayer:
         pm = getattr(self.bot, 'presence_manager', None)
         if pm:
             await pm.set_idle()
+        await self.refresh_panel()
 
     async def skip(self):
         """Skips the currently playing track."""
         guild = self.bot.get_guild(self.guild_id)
         logger.info(f"Skip requested in {self.guild_str}")
+        self._skip_requested = True
         if guild and guild.voice_client:
             if guild.voice_client.is_playing() or guild.voice_client.is_paused():
                 guild.voice_client.stop() # triggers _playback_finished
@@ -533,11 +662,13 @@ class GuildPlayer:
             if isinstance(guild.voice_client.source, discord.PCMVolumeTransformer):
                 guild.voice_client.source.volume = self.volume
         logger.info(f"Volume changed to {int(self.volume * 100)}% in {self.guild_str}")
+        await self.refresh_panel()
 
     async def set_loop(self, mode: LoopMode):
         """Sets the loop mode."""
         self.queue.loop_mode = mode
         logger.info(f"Loop mode changed to {mode.name} in {self.guild_str}")
+        await self.refresh_panel()
 
     async def play_youtube(self, query: str, requester_id: int, requester_name: str) -> AudioTrack:
         """Searches or extracts a YouTube video and adds it to the queue."""
@@ -545,7 +676,7 @@ class GuildPlayer:
         
         track = AudioTrack(
             title=info.get('title', 'Unknown Title'),
-            artist=info.get('uploader'),
+            artist=info.get('artist') or info.get('uploader'),
             duration=float(info.get('duration', 0)) if info.get('duration') else None,
             source_type=SourceType.YOUTUBE,
             source_uri=info.get('webpage_url', query),
@@ -605,7 +736,8 @@ class GuildPlayer:
                     )
                     tracks.append(track)
                     
-            await self.queue.add_many(tracks)
+            added = await self.queue.add_many(tracks)
+            tracks = tracks[:added]
             
             if self.state in (PlayerState.IDLE, PlayerState.STOPPED, PlayerState.ERROR):
                 current = await self.queue.current()
@@ -618,6 +750,9 @@ class GuildPlayer:
     async def destroy(self):
         """Cleans up player resources and disconnects."""
         await self.stop()
+        if self.panel:
+            await self.panel.close()
+            self.panel = None
         guild = self.bot.get_guild(self.guild_id)
         if guild:
             await self.voice_manager.disconnect(guild)

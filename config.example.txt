@@ -74,6 +74,9 @@ DEFAULT_VOLUME=75
 # Default loop mode: off, track, or queue
 LOOP_MODE=off
 
+# Automatically queue up to three related YouTube songs. Toggle in Discord with /autoplay.
+AUTOPLAY=true
+
 # Maximum number of tracks in the queue
 MAX_QUEUE_SIZE=100
 
