@@ -3,15 +3,20 @@ Entry point for running the Bitcord.
 """
 
 import argparse
+import asyncio
 import logging
+import math
 import os
+import shutil
 import signal
 import sys
-import shutil
 from pathlib import Path
 from typing import Optional
 
+import discord
+from bot import create_bot
 from bot.config import ConfigLoader, load_config, BotConfig
+from bot.health import start_health_server
 from bot.logging_config import setup_logging
 __version__ = "1.0.0"
 from bot.setup_wizard import SetupWizard
@@ -34,10 +39,10 @@ def print_diagnostics(config: BotConfig, config_ok: bool) -> None:
         count = sum(1 for p in playlists_dir.iterdir() if p.is_dir())
         print(f"Playlists Dir:  OK ({count} playlists found in {playlists_dir})")
     else:
-        print(f"Playlists Dir:  NOT FOUND ({playlists_dir})")
+        print(f"Playlists Dir:  NOT FOUND (no local playlists; YouTube playback is unaffected)")
 
     deno_path = shutil.which('deno')
-    print(f"Deno (JS Solver):{'OK' if deno_path else 'NOT FOUND (Install deno for YouTube challenge solving)'}")
+    print(f"Deno (JS Solver):{'OK' if deno_path else 'NOT FOUND (optional YouTube challenge solver)'}")
 
     cookie_found = False
     for cp in [Path("cookies.txt"), Path("data/cookies.txt"), Path(config.data_directory) / "cookies.txt"]:
@@ -46,7 +51,7 @@ def print_diagnostics(config: BotConfig, config_ok: bool) -> None:
             print(f"Cookies:        OK ({cp} found)")
             break
     if not cookie_found:
-        print("Cookies:        NOT FOUND (cookies.txt missing - needed for YouTube on cloud servers)")
+        print("Cookies:        NOT FOUND (optional; some YouTube requests may require cookies)")
 
     yt_mode = config.youtube_auth_mode
     youtube_status = f"API ({yt_mode})" if yt_mode != "disabled" else "yt-dlp stream only"
@@ -66,6 +71,60 @@ def handle_shutdown(signum, frame):
     """Handle graceful shutdown signals."""
     logger.info("Received shutdown signal. Exiting...")
     sys.exit(0)
+
+
+def _retry_after_seconds(error: discord.HTTPException) -> Optional[float]:
+    raw_value = error.response.headers.get("Retry-After")
+    if raw_value is None:
+        return None
+    try:
+        value = float(raw_value)
+    except ValueError:
+        return None
+    if not math.isfinite(value) or value < 0:
+        return None
+    return max(value, 1.0)
+
+
+async def run_bot(config: BotConfig) -> None:
+    health_server = None
+    raw_port = os.getenv("PORT")
+    if raw_port is not None:
+        try:
+            port = int(raw_port)
+        except ValueError as error:
+            raise ValueError("PORT must be a valid TCP port") from error
+        if not 1 <= port <= 65535:
+            raise ValueError("PORT must be between 1 and 65535")
+        health_server = await start_health_server(port)
+        logger.info("Health endpoint listening on port %s", port)
+
+    fallback_delay = 60.0
+    try:
+        while True:
+            bot = create_bot(config)
+            try:
+                async with bot:
+                    await bot.start(config.discord_bot_token)
+                return
+            except discord.HTTPException as error:
+                if error.status != 429:
+                    raise
+                delay = _retry_after_seconds(error)
+                if delay is None:
+                    delay = fallback_delay
+                    fallback_delay = min(fallback_delay * 2, 900.0)
+                else:
+                    fallback_delay = 60.0
+                logger.warning(
+                    "Discord returned HTTP 429 during startup; retrying in %.1f seconds.",
+                    delay,
+                )
+                await asyncio.sleep(delay)
+    finally:
+        if health_server is not None:
+            health_server.close()
+            await health_server.wait_closed()
 
 
 def main() -> None:
@@ -137,12 +196,17 @@ def main() -> None:
     print_diagnostics(config, config_ok)
     logger.info("Starting Bitcord...")
 
-    from bot import create_bot
-    bot = create_bot(config)
     try:
-        bot.run(config.discord_bot_token, log_handler=None)
+        asyncio.run(run_bot(config))
+    except discord.HTTPException as e:
+        logger.error(
+            "Discord startup failed with HTTP %s (error code %s).",
+            e.status,
+            e.code,
+        )
+        sys.exit(1)
     except Exception as e:
-        logger.error(f"Failed to run bot: {e}")
+        logger.error("Failed to run bot: %s", e)
         sys.exit(1)
 
 

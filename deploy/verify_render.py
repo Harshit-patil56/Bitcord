@@ -2,11 +2,17 @@
 
 import asyncio
 import contextlib
+import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import discord
+import main
 from bot.health import start_health_server
+from bot.config import BotConfig
 
 
 async def request(port: int, method: str, path: str) -> bytes:
@@ -38,6 +44,61 @@ async def verify() -> None:
     finally:
         server.close()
         await server.wait_closed()
+
+    response = SimpleNamespace(
+        status=429,
+        reason="Too Many Requests",
+        headers={"Retry-After": "2.5"},
+    )
+    error = discord.HTTPException(response, "rate limited")
+    assert main._retry_after_seconds(error) == 2.5
+
+    calls = []
+    delays = []
+    events = []
+
+    class RetryBot:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            pass
+
+        async def start(self, token):
+            calls.append(token)
+            events.append("bot-start")
+            if len(calls) == 1:
+                raise error
+
+    class HealthServer:
+        def close(self):
+            events.append("health-close")
+
+        async def wait_closed(self):
+            events.append("health-closed")
+
+    def create_bot(_):
+        events.append("bot-create")
+        return RetryBot()
+
+    async def fake_start_health_server(port):
+        events.append(("health-start", port))
+        return HealthServer()
+
+    async def no_wait(delay):
+        delays.append(delay)
+
+    original_getenv = os.getenv
+    with patch("main.create_bot", side_effect=create_bot), \
+            patch("main.start_health_server", new=fake_start_health_server), \
+            patch("main.asyncio.sleep", new=no_wait), \
+            patch("main.os.getenv", side_effect=lambda key: "12345" if key == "PORT" else original_getenv(key)):
+        await main.run_bot(BotConfig(discord_bot_token="offline-check"))
+    assert calls == ["offline-check", "offline-check"]
+    assert delays == [2.5]
+    assert events[0] == ("health-start", 12345)
+    assert events[1:3] == ["bot-create", "bot-start"]
+    assert events[-2:] == ["health-close", "health-closed"]
 
 
 if __name__ == "__main__":

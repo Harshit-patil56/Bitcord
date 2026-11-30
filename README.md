@@ -150,6 +150,12 @@ limited CPU and memory and can restart, and its filesystem is not persistent.
 YouTube access can also vary by hosting IP. Test playback and one-server load
 on the deployed instance before relying on it.
 
+If Discord returns HTTP 429 during login, Bitcord keeps `/head` available and
+retries after Discord's `Retry-After` delay, or uses an increasing delay when
+the response has no retry header. A persistent Cloudflare 1015 means Discord's
+edge is rate-limiting the hosting connection; configuration changes cannot
+force Discord to allow that IP.
+
 An external monitor can request `https://<service-name>.onrender.com/head`.
 Render's documented idle behavior responds to inbound HTTP requests, but check
 Render's current terms and plan limits before using periodic requests to keep a
