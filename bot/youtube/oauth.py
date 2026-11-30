@@ -2,14 +2,12 @@
 Authentication and OAuth for YouTube API.
 """
 
+from __future__ import annotations
+
 import logging
 import os
 from pathlib import Path
 from typing import Optional
-
-from google.auth.transport.requests import Request
-from google.oauth2.credentials import Credentials
-from google_auth_oauthlib.flow import InstalledAppFlow
 
 logger = logging.getLogger(__name__)
 
@@ -44,15 +42,17 @@ class YouTubeAuth:
         Returns:
             The loaded Credentials object, or None if the file doesn't exist.
         """
-        if self.token_path.exists():
-            try:
-                creds = Credentials.from_authorized_user_file(str(self.token_path), SCOPES)
-                logger.info("Loaded YouTube credentials from token file.")
-                return creds
-            except Exception as e:
-                logger.error(f"Failed to load YouTube credentials from file: {e}")
-                return None
-        return None
+        if not self.token_path.exists():
+            return None
+        from google.oauth2.credentials import Credentials
+
+        try:
+            creds = Credentials.from_authorized_user_file(str(self.token_path), SCOPES)
+            logger.info("Loaded YouTube credentials from token file.")
+            return creds
+        except Exception as e:
+            logger.error(f"Failed to load YouTube credentials from file: {e}")
+            return None
 
     def save_credentials(self, creds: Credentials) -> None:
         """
@@ -86,6 +86,8 @@ class YouTubeAuth:
         """
         if creds and creds.expired and creds.refresh_token:
             try:
+                from google.auth.transport.requests import Request
+
                 logger.info("Refreshing expired YouTube access token.")
                 creds.refresh(Request())
                 self.save_credentials(creds)
@@ -105,6 +107,8 @@ class YouTubeAuth:
         """
         if not self.is_configured:
             raise ValueError("YouTube client_id and client_secret are not configured.")
+
+        from google_auth_oauthlib.flow import InstalledAppFlow
 
         # Create temporary client secrets file format expected by InstalledAppFlow
         client_config = {
@@ -140,7 +144,9 @@ class YouTubeAuth:
         """
         if not self.is_configured:
             raise ValueError("YouTube client_id and client_secret are not configured.")
-            
+
+        from google.oauth2.credentials import Credentials
+
         creds = Credentials(
             token=access_token,
             refresh_token=refresh_token,
