@@ -139,10 +139,10 @@ python main.py
 ## Render deployment
 
 Create a Render Blueprint from this repository and set `DISCORD_BOT_TOKEN` when
-prompted. [`render.yaml`](render.yaml) installs FFmpeg, starts the bot, and
-configures Render's health check to use `GET /head`; the endpoint binds to
-Render's `PORT`. No local `config.txt` is needed when the token is set as an
-environment variable.
+prompted. [`render.yaml`](render.yaml) installs the Python dependencies, starts
+the bot, and configures Render's health check to use `GET /head`; the endpoint
+binds to Render's `PORT`. Render's native Python runtime provides FFmpeg. No
+local `config.txt` is needed when the token is set as an environment variable.
 
 The health endpoint only confirms that Bitcord's process can answer HTTP; it
 does not verify Discord voice or YouTube playback. A Render Free instance has
@@ -160,6 +160,22 @@ An external monitor can request `https://<service-name>.onrender.com/head`.
 Render's documented idle behavior responds to inbound HTTP requests, but check
 Render's current terms and plan limits before using periodic requests to keep a
 Free service active; the endpoint does not guarantee 24/7 uptime.
+
+## Wispbyte deployment
+
+Upload the ZIP for the `feature` branch and extract it in the server's Files
+area. GitHub's ZIP contains a top-level `Bitcord-feature` folder. In Wispbyte's
+Startup settings, set `PY_FILE` to `Bitcord-feature/main.py` and
+`REQUIREMENTS_FILE` to `Bitcord-feature/requirements.txt`; these paths are
+relative to `/home/container`. Leave `PY_PACKAGES` empty so Wispbyte installs
+the complete pinned dependency list from `requirements.txt`. If the extracted
+folder has a different name, use that name in both paths.
+
+Set `DISCORD_BOT_TOKEN` in Wispbyte's environment variables. Check the console
+for successful dependency installation and `FFmpeg: OK`. Wispbyte's Python
+runtime version and FFmpeg availability are controlled by its server image;
+confirm outbound UDP to Discord voice servers with Wispbyte support before
+expecting music playback.
 
 ## Verification
 
