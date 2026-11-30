@@ -127,6 +127,12 @@ async def run_bot(config: BotConfig) -> None:
             await health_server.wait_closed()
 
 
+def resolve_config_path(config_path: Path) -> Path:
+    if config_path.is_absolute() or config_path.exists():
+        return config_path
+    return Path(__file__).resolve().parent / config_path
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Bitcord")
     parser.add_argument("--setup", action="store_true", help="Run the interactive setup wizard")
@@ -141,7 +147,7 @@ def main() -> None:
     except Exception as e:
         logger.debug(f"Failed to setup signal handlers: {e}")
 
-    config_path = Path(args.config)
+    config_path = resolve_config_path(Path(args.config))
 
     if args.setup:
         wizard = SetupWizard()
@@ -152,9 +158,10 @@ def main() -> None:
     setup_logging()
 
     if not config_path.exists() and not os.getenv('DISCORD_BOT_TOKEN'):
-        print(f"Error: {config_path} not found.")
-        print("Please copy config.example.txt to config.txt and configure it.")
-        print("Alternatively, run with --setup to launch the setup wizard.")
+        print("Configuration Error: neither DISCORD_BOT_TOKEN nor config.txt is usable.")
+        print(f"Checked config.txt at: {config_path}")
+        print("Set the DISCORD_BOT_TOKEN environment variable, or create config.txt beside main.py.")
+        print("No Discord token is included in the deployment package.")
         sys.exit(1)
 
     config: Optional[BotConfig] = None
