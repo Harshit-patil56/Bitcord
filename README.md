@@ -171,11 +171,15 @@ relative to `/home/container`. Leave `PY_PACKAGES` empty so Wispbyte installs
 the complete pinned dependency list from `requirements.txt`. If the extracted
 folder has a different name, use that name in both paths.
 
-Set `DISCORD_BOT_TOKEN` in Wispbyte's environment variables. Check the console
-for successful dependency installation and `FFmpeg: OK`. Wispbyte's Python
-runtime version and FFmpeg availability are controlled by its server image;
-confirm outbound UDP to Discord voice servers with Wispbyte support before
-expecting music playback.
+Set `DISCORD_BOT_TOKEN` in Wispbyte's environment variables (recommended), or
+copy `Bitcord-feature/config.example.txt` to `Bitcord-feature/config.txt` and
+add the token there. The config file is resolved beside `main.py`, even though
+the startup command runs from `/home/container`. Never include a real token in
+the ZIP or upload it in chat. Check the console for successful dependency
+installation and `FFmpeg: OK`.
+Wispbyte's Python runtime version and FFmpeg availability are controlled by its
+server image; confirm outbound UDP to Discord voice servers with Wispbyte
+support before expecting music playback.
 
 ## Verification
 
@@ -191,6 +195,7 @@ python deploy/verify_autoplay.py
 python deploy/verify_panel.py
 python deploy/verify_render.py
 python deploy/verify_optional_youtube.py
+python deploy/verify_config_path.py
 python deploy/check_release.py
 ```
 
