@@ -2,15 +2,16 @@
 Client for communicating with the YouTube Data API.
 """
 
+from __future__ import annotations
+
 import asyncio
 import logging
 import re
-from typing import Optional, Any
+from typing import Optional, Any, TYPE_CHECKING
 from datetime import datetime
 
-from googleapiclient.discovery import build
-from googleapiclient.errors import HttpError
-from google.oauth2.credentials import Credentials
+if TYPE_CHECKING:
+    from google.oauth2.credentials import Credentials
 
 from .models import YouTubeVideo, YouTubePlaylistInfo, YouTubeSearchResult
 
@@ -27,9 +28,12 @@ class YouTubeClient:
         Args:
             credentials: Authenticated Google Credentials.
         """
+        from googleapiclient.discovery import build
+        from googleapiclient.errors import HttpError
+
         self.credentials = credentials
-        # Build the service object. We use asyncio.to_thread in methods where API calls are made.
         self.service = build('youtube', 'v3', credentials=self.credentials, cache_discovery=False)
+        self._http_error: type[Exception] = HttpError
         self._cache: dict[str, dict[str, Any]] = {}
         self._cache_ttl = 3600  # 1 hour cache
 
@@ -107,7 +111,7 @@ class YouTubeClient:
             
             self._set_in_cache(cache_key, results)
             return results
-        except HttpError as e:
+        except self._http_error as e:
             logger.error(f"YouTube API search error: {e}")
             return []
         except Exception as e:
@@ -159,7 +163,7 @@ class YouTubeClient:
             )
             self._set_in_cache(cache_key, video)
             return video
-        except HttpError as e:
+        except self._http_error as e:
             logger.error(f"YouTube API get_video error: {e}")
             return None
         except Exception as e:
@@ -208,7 +212,7 @@ class YouTubeClient:
             )
             self._set_in_cache(cache_key, info)
             return info
-        except HttpError as e:
+        except self._http_error as e:
             logger.error(f"YouTube API get_playlist_info error: {e}")
             return None
         except Exception as e:
@@ -277,7 +281,7 @@ class YouTubeClient:
                 
             self._set_in_cache(cache_key, results)
             return results
-        except HttpError as e:
+        except self._http_error as e:
             logger.error(f"YouTube API get_playlist_items error: {e}")
             return []
         except Exception as e:

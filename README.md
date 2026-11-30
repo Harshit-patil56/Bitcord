@@ -190,6 +190,7 @@ python deploy/verify_controls.py
 python deploy/verify_autoplay.py
 python deploy/verify_panel.py
 python deploy/verify_render.py
+python deploy/verify_optional_youtube.py
 python deploy/check_release.py
 ```
 
