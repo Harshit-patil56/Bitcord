@@ -82,10 +82,13 @@ permissions and membership in Bitcord's voice channel.
 ## Similar songs and autoplay
 
 Autoplay is on by default. When a YouTube song starts, Bitcord looks for related
-music in its YouTube Mix, with an artist-search fallback. Up to three suggestions
-are marked **Recommended** and queued after your own requests. It filters recent
-duplicates, live streams and short clips. Recommendation quality depends on what
-YouTube returns; this is not an analysis of the recording's sound.
+music in its YouTube Mix and a title-based related-search fallback. It ranks
+candidates to favor artists less represented in the recent history and current
+recommendation batch, while preserving YouTube's result order as a relevance
+signal. Up to three suggestions are marked **Recommended** and queued after your
+own requests. It filters recent duplicates, live streams and short clips.
+Recommendations use YouTube metadata, not audio analysis or a learned personal
+taste model; missing or inaccurate artist metadata can still cause repetition.
 
 DJs can use the panel's **Autoplay** button or `/autoplay enabled:false` to turn it
 off and remove upcoming recommendations. Requested songs stay in the queue.
@@ -133,6 +136,25 @@ python deploy/create_voice_test.py --output playlists/diagnostics/voice-test.wav
 python main.py
 ```
 
+## Render deployment
+
+Create a Render Blueprint from this repository and set `DISCORD_BOT_TOKEN` when
+prompted. [`render.yaml`](render.yaml) installs FFmpeg, starts the bot, and
+configures Render's health check to use `GET /head`; the endpoint binds to
+Render's `PORT`. No local `config.txt` is needed when the token is set as an
+environment variable.
+
+The health endpoint only confirms that Bitcord's process can answer HTTP; it
+does not verify Discord voice or YouTube playback. A Render Free instance has
+limited CPU and memory and can restart, and its filesystem is not persistent.
+YouTube access can also vary by hosting IP. Test playback and one-server load
+on the deployed instance before relying on it.
+
+An external monitor can request `https://<service-name>.onrender.com/head`.
+Render's documented idle behavior responds to inbound HTTP requests, but check
+Render's current terms and plan limits before using periodic requests to keep a
+Free service active; the endpoint does not guarantee 24/7 uptime.
+
 ## Verification
 
 Offline checks do not log into Discord or download music:
@@ -145,6 +167,7 @@ python deploy/verify_youtube.py
 python deploy/verify_controls.py
 python deploy/verify_autoplay.py
 python deploy/verify_panel.py
+python deploy/verify_render.py
 python deploy/check_release.py
 ```
 

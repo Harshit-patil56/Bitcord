@@ -25,6 +25,9 @@ from .recommendations import MusicRecommendations
 
 logger = logging.getLogger(__name__)
 
+class AudioBufferRecoveryTimeout(TimeoutError):
+    """Raised when a depleted YouTube buffer cannot refill in time."""
+
 
 def music_encoder_options(channel) -> Dict[str, Any]:
     """Use the voice channel's available bitrate with full-band music encoding."""
@@ -169,10 +172,16 @@ class BufferedAudioSource(discord.AudioSource):
     Paces audio delivery and absorbs network delays/DASH fragment pauses, preventing 
     discord.py AudioPlayer from falling behind real-time (which causes sudden fast-forward catchup).
     """
-    def __init__(self, original_source: discord.AudioSource, prebuffer_seconds: float = 2.0):
+    def __init__(
+        self,
+        original_source: discord.AudioSource,
+        prebuffer_seconds: float = 5.0,
+        rebuffer_timeout_seconds: float = 30.0,
+    ):
         self.original = original_source
         self.chunks_per_sec = 50  # 50 chunks of 3840 bytes = 1 sec of 48kHz 16-bit stereo PCM
         self.prebuffer_chunks = int(prebuffer_seconds * self.chunks_per_sec)
+        self.rebuffer_timeout_seconds = rebuffer_timeout_seconds
         
         # Buffer up to 10 seconds of decoded PCM audio (~1.9 MB in RAM)
         self.buffer = queue.Queue(maxsize=10 * self.chunks_per_sec)
@@ -181,7 +190,7 @@ class BufferedAudioSource(discord.AudioSource):
         self.ready = threading.Event()
         self.reader_error = None
         self._in_underflow = False
-        self._underflow_count = 0
+        self._underflow_started = None
         
         self.reader_thread = threading.Thread(target=self._reader_worker, daemon=True)
         self.reader_thread.start()
@@ -213,26 +222,44 @@ class BufferedAudioSource(discord.AudioSource):
     def read(self) -> bytes:
         if self.stopped.is_set():
             return b''
+        if self.buffer.empty() and self.finished.is_set():
+            if self.reader_error:
+                raise self.reader_error
+            return b''
+
+        if self.buffer.empty():
+            if not self._in_underflow:
+                logger.warning("YouTube audio buffer depleted; waiting for source refill")
+                self._in_underflow = True
+                self._underflow_started = time.monotonic()
+            deadline = time.monotonic() + self.rebuffer_timeout_seconds
+            while not self.stopped.is_set():
+                if self.finished.is_set() or self.buffer.qsize() >= self.prebuffer_chunks:
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise AudioBufferRecoveryTimeout(
+                        f"YouTube audio buffer did not refill within "
+                        f"{self.rebuffer_timeout_seconds:g} seconds"
+                    )
+                self.stopped.wait(min(0.02, remaining))
+            if self.stopped.is_set():
+                return b''
+
         try:
             chunk = self.buffer.get_nowait()
             if self._in_underflow:
-                logger.debug(f"Audio buffer recovered after {self._underflow_count} silence frames")
+                elapsed = time.monotonic() - self._underflow_started
+                logger.info("YouTube audio buffer recovered after %.2f seconds", elapsed)
                 self._in_underflow = False
-                self._underflow_count = 0
+                self._underflow_started = None
             return chunk
         except queue.Empty:
             if self.finished.is_set():
                 if self.reader_error:
                     raise self.reader_error
                 return b''
-            # Underflow fallback: send silence frame instead of blocking to preserve audio clock timing
-            if not self._in_underflow:
-                self._in_underflow = True
-                self._underflow_count = 1
-                logger.debug("Audio buffer waiting for stream data (injecting silence frame)")
-            else:
-                self._underflow_count += 1
-            return b'\x00' * 3840
+            return self.read()
 
     def cleanup(self):
         self.stopped.set()
@@ -468,12 +495,22 @@ class GuildPlayer:
                         before_options=pipe_before,
                         options=ffmpeg_options
                     )
-                    audio_source = BufferedAudioSource(raw_source, prebuffer_seconds=2.0)
+                    config = getattr(self.bot, 'config', None)
+                    prebuffer_seconds = getattr(config, 'youtube_prebuffer_seconds', 5.0)
+                    rebuffer_timeout_seconds = getattr(config, 'youtube_rebuffer_timeout_seconds', 30.0)
+                    audio_source = BufferedAudioSource(
+                        raw_source,
+                        prebuffer_seconds=prebuffer_seconds,
+                        rebuffer_timeout_seconds=rebuffer_timeout_seconds,
+                    )
                     # Fill the buffer before starting Discord's 20 ms audio clock.
                     # Keep the event loop responsive while the source starts.
-                    if not await asyncio.to_thread(audio_source.ready.wait, 15.0):
+                    if not await asyncio.to_thread(audio_source.ready.wait, rebuffer_timeout_seconds):
                         audio_source.cleanup()
-                        raise TimeoutError("Audio stream did not become ready within 15 seconds")
+                        raise AudioBufferRecoveryTimeout(
+                            f"Audio stream did not become ready within "
+                            f"{rebuffer_timeout_seconds:g} seconds"
+                        )
                     if audio_source.buffer.empty():
                         error = audio_source.reader_error or RuntimeError('YouTube returned no playable audio')
                         audio_source.cleanup()
@@ -524,19 +561,35 @@ class GuildPlayer:
                         audio_source.cleanup()
                     raise RuntimeError('Playback was interrupted before this track could start.') from None
                 logger.error(f"Error playing track {track.title}: {e}")
-                self.state = PlayerState.ERROR
-                asyncio.run_coroutine_threadsafe(self._advance_queue(), self.bot.loop)
+                if isinstance(e, AudioBufferRecoveryTimeout):
+                    await self._handle_buffer_recovery_timeout()
+                else:
+                    self.state = PlayerState.ERROR
+                    asyncio.run_coroutine_threadsafe(self._advance_queue(), self.bot.loop)
                 raise
 
     def _playback_finished(self, error: Optional[Exception]):
         """Callback invoked by discord.py when playback finishes naturally."""
         if error:
             logger.error(f"Playback error: {error}")
+            if isinstance(error, AudioBufferRecoveryTimeout):
+                asyncio.run_coroutine_threadsafe(self._handle_buffer_recovery_timeout(), self.bot.loop)
+                return
             
         if self.state in (PlayerState.STOPPED, PlayerState.IDLE):
             return
             
         asyncio.run_coroutine_threadsafe(self._advance_queue(), self.bot.loop)
+
+    async def _handle_buffer_recovery_timeout(self):
+        if self.state in (PlayerState.STOPPED, PlayerState.IDLE):
+            return
+        self._position_base = self.position
+        self.state = PlayerState.ERROR
+        pm = getattr(self.bot, 'presence_manager', None)
+        if pm:
+            await pm.set_idle()
+        await self.refresh_panel()
 
     async def _advance_queue(self):
         """Advances the queue and plays the next track."""

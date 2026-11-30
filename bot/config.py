@@ -4,6 +4,7 @@ Configuration loader and dataclass for the Discord Music Bot.
 
 import os
 import logging
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional, Set
@@ -43,6 +44,8 @@ class BotConfig:
     log_audio_buffer: bool = False
     log_rotation_mb: int = 10
     log_backup_count: int = 5
+    youtube_prebuffer_seconds: float = 5.0
+    youtube_rebuffer_timeout_seconds: float = 30.0
     command_prefix: str = '!'
     loop_mode: str = 'off'
     autoplay: bool = True
@@ -105,7 +108,8 @@ def load_config(file_path: Path | str) -> BotConfig:
         'LOG_TO_FILE', 'LOG_TO_CONSOLE', 'LOG_DISCORD_INTERNALS',
         'LOG_COMMANDS', 'LOG_YTDLP_VERBOSE', 'LOG_AUDIO_BUFFER',
         'LOG_ROTATION_MB', 'LOG_BACKUP_COUNT', 'MAX_HISTORY_SIZE',
-        'DATA_DIRECTORY', 'AUTOPLAY'
+        'DATA_DIRECTORY', 'AUTOPLAY', 'YOUTUBE_PREBUFFER_SECONDS',
+        'YOUTUBE_REBUFFER_TIMEOUT_SECONDS'
     ]
     for env_key in env_keys:
         val = os.getenv(env_key)
@@ -154,6 +158,28 @@ def load_config(file_path: Path | str) -> BotConfig:
                 parsed[int_key] = int(config_dict[int_key])
             except ValueError:
                 pass
+
+    for key, default, minimum, maximum in (
+        ('youtube_prebuffer_seconds', 5.0, 0.02, 10.0),
+        ('youtube_rebuffer_timeout_seconds', 30.0, 0.02, None),
+    ):
+        raw_value = config_dict.get(key)
+        if raw_value is None or raw_value == '':
+            parsed[key] = default
+            continue
+        try:
+            value = float(raw_value)
+        except ValueError as error:
+            raise ValueError(f"{key.upper()} must be a number") from error
+        if not math.isfinite(value) or value < minimum or (
+            maximum is not None and value > maximum
+        ):
+            range_description = (
+                f"between {minimum} and {maximum}" if maximum is not None
+                else f"at least {minimum}"
+            )
+            raise ValueError(f"{key.upper()} must be {range_description} seconds")
+        parsed[key] = value
 
     # Boolean fields
     for bool_key in [

@@ -28,6 +28,13 @@ def title_key(title):
     return re.sub(r'[^\w]+', '', title)
 
 
+def artist_key(artist):
+    if not artist:
+        return None
+    artist = re.sub(r'\s*-\s*Topic$', '', artist, flags=re.I)
+    return re.sub(r'[^\w]+', '', artist.casefold())
+
+
 class MusicRecommendations:
     def __init__(self, cookie_file=None):
         self.cookie_file = cookie_file
@@ -51,8 +58,7 @@ class MusicRecommendations:
         targets = []
         if seed_id:
             targets.append(f'https://www.youtube.com/watch?v={seed_id}&list=RD{seed_id}')
-        artist = re.sub(r'\s*-\s*Topic$', '', seed.artist or '', flags=re.I).strip()
-        targets.append('ytsearch10:' + ((artist + ' songs') if artist else (seed.title + ' similar music')))
+        targets.append(f'ytsearch10:{seed.title} similar songs')
         results = []
         for target in targets:
             try:
@@ -75,15 +81,39 @@ class MusicRecommendations:
                     if not thumbnail and entry.get('thumbnails'):
                         thumbnail = entry['thumbnails'][-1].get('url')
                     results.append(AudioTrack(
-                        title=title, artist=entry.get('artist') or entry.get('uploader') or artist,
+                        title=title, artist=entry.get('artist') or entry.get('uploader'),
                         duration=float(duration) if duration else None,
                         source_type=SourceType.YOUTUBE,
                         source_uri=f'https://www.youtube.com/watch?v={identity}',
                         thumbnail_url=thumbnail, requester_name='Bitcord autoplay',
-                        metadata={'recommended': True, 'seed_title': seed.title},
+                        metadata={
+                            'recommended': True,
+                            'seed_title': seed.title,
+                            'recommendation_rank': len(results),
+                        },
                     ))
-                    if len(results) >= limit:
-                        return results
             except Exception as error:
                 logger.info('Related music source unavailable (%s); trying the next source.', type(error).__name__)
-        return results
+        excluded_artist_counts = {}
+        for track in [seed, *excluded]:
+            key = artist_key(track.artist)
+            if key:
+                excluded_artist_counts[key] = excluded_artist_counts.get(key, 0) + 1
+
+        selected = []
+        remaining = list(results)
+        while remaining and len(selected) < limit:
+            track = min(
+                remaining,
+                key=lambda candidate: (
+                    excluded_artist_counts.get(artist_key(candidate.artist), 0)
+                    if artist_key(candidate.artist) else 0,
+                    candidate.metadata['recommendation_rank'],
+                ),
+            )
+            remaining.remove(track)
+            selected.append(track)
+            key = artist_key(track.artist)
+            if key:
+                excluded_artist_counts[key] = excluded_artist_counts.get(key, 0) + 1
+        return selected

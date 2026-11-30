@@ -4,6 +4,7 @@ Entry point for running the Bitcord.
 
 import argparse
 import logging
+import os
 import signal
 import sys
 import shutil
@@ -91,7 +92,7 @@ def main() -> None:
     # Initial setup logging with defaults
     setup_logging()
 
-    if not config_path.exists():
+    if not config_path.exists() and not os.getenv('DISCORD_BOT_TOKEN'):
         print(f"Error: {config_path} not found.")
         print("Please copy config.example.txt to config.txt and configure it.")
         print("Alternatively, run with --setup to launch the setup wizard.")

@@ -80,6 +80,14 @@ AUTOPLAY=true
 # Maximum number of tracks in the queue
 MAX_QUEUE_SIZE=100
 
+# YouTube PCM audio buffered before playback and after a source stall (seconds).
+# Must be between 0.02 and 10 because the internal buffer holds at most 10 seconds.
+YOUTUBE_PREBUFFER_SECONDS=5
+
+# Maximum time to wait for the YouTube stream to start or refill after a stall.
+# Playback stops and reports an error if the source does not recover in time.
+YOUTUBE_REBUFFER_TIMEOUT_SECONDS=30
+
 # ----------------------------------------------------------
 # VOICE CHANNEL SETTINGS
 # ----------------------------------------------------------

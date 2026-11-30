@@ -2,7 +2,9 @@
 Bot factory and main MusicBot class for the Discord Music Bot.
 """
 
+import asyncio
 import logging
+import os
 from pathlib import Path
 from typing import Optional, Dict, Any
 
@@ -10,6 +12,7 @@ import discord as discord_py
 from discord.ext import commands
 
 from bot.config import BotConfig
+from bot.health import start_health_server
 from bot.playlists.manager import PlaylistManager
 from bot.discord.presence import PresenceManager
 from bot.utils.state import StateManager
@@ -39,8 +42,13 @@ class MusicBot(commands.Bot):
         self.presence_manager: Optional[PresenceManager] = None
         self.state_manager: Optional[StateManager] = None
         self.youtube_service: Optional[YouTubeService] = None
+        self._health_server: Optional[asyncio.AbstractServer] = None
 
     async def close(self):
+        if self._health_server:
+            self._health_server.close()
+            await self._health_server.wait_closed()
+            self._health_server = None
         for player in list(self._players.values()):
             try:
                 await player.destroy()
@@ -51,6 +59,17 @@ class MusicBot(commands.Bot):
 
     async def setup_hook(self):
         """Initializes services, loads extensions, and syncs application commands."""
+        raw_port = os.getenv("PORT")
+        if raw_port is not None:
+            try:
+                port = int(raw_port)
+            except ValueError as error:
+                raise ValueError("PORT must be a valid TCP port") from error
+            if not 1 <= port <= 65535:
+                raise ValueError("PORT must be between 1 and 65535")
+            self._health_server = await start_health_server(port)
+            logger.info("Health endpoint listening on port %s", port)
+
         from bot.branding import apply_branding
         await apply_branding(self)
         logger.info("Setting up MusicBot services...")
