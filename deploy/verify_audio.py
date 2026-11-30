@@ -1,24 +1,36 @@
-"""Regression checks for underruns, prebuffering, and real stereo Opus encoding."""
+"""Regression checks for buffer recovery, config overrides, and stereo Opus encoding."""
 import array
 import math
+import os
 import sys
 import threading
 import time
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import discord
-from bot.audio.player import BufferedAudioSource, music_encoder_options
+from bot.config import load_config
+from bot.audio.player import AudioBufferRecoveryTimeout, BufferedAudioSource, music_encoder_options
 
 
-class ControlledSource(discord.AudioSource):
+class RecoveringSource(discord.AudioSource):
     def __init__(self):
         self.release = threading.Event()
         self.cleaned = False
+        self.read_count = 0
 
     def read(self):
-        self.release.wait()
+        self.read_count += 1
+        if self.read_count <= 2:
+            return bytes([1]) * 3840
+        if self.read_count == 3:
+            self.release.wait()
+            return bytes([2]) * 3840
+        if self.read_count == 4:
+            return bytes([2]) * 3840
         return b''
 
     def cleanup(self):
@@ -26,17 +38,55 @@ class ControlledSource(discord.AudioSource):
         self.release.set()
 
 
-source = ControlledSource()
-buffered = BufferedAudioSource(source)
+source = RecoveringSource()
+buffered = BufferedAudioSource(source, prebuffer_seconds=0.04, rebuffer_timeout_seconds=1)
 try:
-    assert not buffered.ready.is_set(), 'Prebuffer was marked ready without data'
-    start = time.monotonic()
-    assert buffered.read() == bytes(3840)
-    assert time.monotonic() - start < 0.02, 'Underrun blocked the 20 ms audio clock'
+    assert buffered.ready.wait(1), 'Initial prebuffer did not fill'
+    assert [buffered.read(), buffered.read()] == [bytes([1]) * 3840] * 2
+    result = []
+    reader = threading.Thread(target=lambda: result.append(buffered.read()))
+    reader.start()
+    time.sleep(0.05)
+    assert reader.is_alive(), 'Playback did not wait for the configured refill'
+    source.release.set()
+    reader.join(timeout=1)
+    assert result == [bytes([2]) * 3840], 'Refill did not resume with source audio'
 finally:
     buffered.cleanup()
     buffered.reader_thread.join(timeout=1)
-assert source.cleaned and not buffered.reader_thread.is_alive()
+assert source.cleaned and not buffered.reader_thread.is_alive() and not reader.is_alive()
+
+
+class StallingSource(discord.AudioSource):
+    def __init__(self):
+        self.release = threading.Event()
+
+    def read(self):
+        if not hasattr(self, 'sent_first'):
+            self.sent_first = True
+            return bytes([1]) * 3840
+        self.release.wait()
+        return b''
+
+    def cleanup(self):
+        self.release.set()
+
+
+stalled = StallingSource()
+timed_out = BufferedAudioSource(stalled, prebuffer_seconds=0.02, rebuffer_timeout_seconds=0.05)
+try:
+    assert timed_out.ready.wait(1), 'Initial audio frame did not become ready'
+    assert timed_out.read() == bytes([1]) * 3840
+    start = time.monotonic()
+    try:
+        timed_out.read()
+    except AudioBufferRecoveryTimeout:
+        assert time.monotonic() - start >= 0.04, 'Recovery timeout fired too early'
+    else:
+        raise AssertionError('Stalled stream did not fail after the recovery timeout')
+finally:
+    timed_out.cleanup()
+    timed_out.reader_thread.join(timeout=1)
 
 
 class FailedSource(discord.AudioSource):
@@ -73,6 +123,31 @@ try:
 finally:
     short.cleanup()
 
+with TemporaryDirectory() as directory:
+    config_path = Path(directory) / 'config.txt'
+    config_path.write_text(
+        'YOUTUBE_PREBUFFER_SECONDS=4\nYOUTUBE_REBUFFER_TIMEOUT_SECONDS=20\n',
+        encoding='utf-8',
+    )
+    with patch.dict(os.environ, {
+        'DISCORD_BOT_TOKEN': 'offline-test-token',
+        'YOUTUBE_PREBUFFER_SECONDS': '5',
+    }, clear=True):
+        config = load_config(config_path)
+    assert config.youtube_prebuffer_seconds == 5
+    assert config.youtube_rebuffer_timeout_seconds == 20
+
+    with patch.dict(os.environ, {
+        'DISCORD_BOT_TOKEN': 'offline-test-token',
+        'YOUTUBE_PREBUFFER_SECONDS': '10.1',
+    }, clear=True):
+        try:
+            load_config(config_path)
+        except ValueError as error:
+            assert 'YOUTUBE_PREBUFFER_SECONDS' in str(error)
+        else:
+            raise AssertionError('Out-of-range prebuffer setting was accepted')
+
 # A real Opus round trip verifies encoder settings against the installed library.
 pcm = array.array('h')
 for sample in range(960):
@@ -88,4 +163,4 @@ for bitrate in (64000, 96000, 128000, 256000, 384000):
     assert len(decoded) == 3840
     samples = array.array('h', decoded)
     assert samples[0::2] != samples[1::2], 'Stereo channels were lost'
-print('PASS: nonblocking underruns, short-track startup, cleanup, real stereo Opus at 64/96/128/256/384 kbps')
+print('PASS: refill blocking and timeout, config validation/overrides, short-track startup, cleanup, stereo Opus encoding')

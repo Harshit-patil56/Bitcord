@@ -15,8 +15,8 @@ from bot.audio.source import AudioTrack, SourceType
 import discord
 
 
-def track(title, identity, recommended=False):
-    return AudioTrack(title=title, artist='Example Artist', duration=180,
+def track(title, identity, recommended=False, artist='Example Artist'):
+    return AudioTrack(title=title, artist=artist, duration=180,
         source_type=SourceType.YOUTUBE, source_uri='https://www.youtube.com/watch?v=' + identity,
         metadata={'recommended': recommended})
 
@@ -58,6 +58,20 @@ async def verify():
         assert [t.title for t in result] == ['Related Song', 'Other Song']
         assert all(t.metadata['recommended'] for t in result)
         assert factory.call_args.args[0]['cookiefile'] == str(Path('/private/test-cookies.txt'))
+        assert factory.return_value.__enter__.return_value.extract_info.call_count == 2
+
+    diversified_entries = [
+        {'id': '11111111111', 'title': 'Seed Artist - First Related', 'artist': 'Seed Artist', 'duration': 180},
+        {'id': '22222222222', 'title': 'Seed Artist - Second Related', 'artist': 'Seed Artist', 'duration': 180},
+        {'id': '33333333333', 'title': 'Different Artist - Third Related', 'artist': 'Different Artist', 'duration': 180},
+    ]
+    with patch('bot.audio.recommendations.yt_dlp.YoutubeDL') as factory:
+        factory.return_value.__enter__.return_value.extract_info.return_value = {'entries': diversified_entries}
+        diversity_seed = track('Seed Song', 'aaaaaaaaaaa', artist='Seed Artist')
+        result = MusicRecommendations()._find(diversity_seed, [], limit=3)
+    assert [t.artist for t in result] == ['Different Artist', 'Seed Artist', 'Seed Artist'], (
+        'Recommendations did not prioritize a less-repeated artist while retaining fallback candidates'
+    )
 
     bot = SimpleNamespace(config=SimpleNamespace(max_queue_size=10, autoplay=True),
                           get_guild=lambda _: None, presence_manager=None)

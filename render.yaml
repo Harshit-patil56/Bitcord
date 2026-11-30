@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: bitcord
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python main.py
+    healthCheckPath: /head
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: DISCORD_BOT_TOKEN
+        sync: false
