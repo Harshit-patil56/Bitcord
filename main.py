@@ -15,6 +15,7 @@ from typing import Optional
 
 import discord
 from bot import create_bot
+from bot.ffmpeg import get_ffmpeg_executable
 from bot.config import ConfigLoader, load_config, BotConfig
 from bot.health import start_health_server
 from bot.logging_config import setup_logging
@@ -31,8 +32,10 @@ def print_diagnostics(config: BotConfig, config_ok: bool) -> None:
     print("============================================")
     print(f"Configuration:  {'OK' if config_ok else 'FAILED'}")
 
-    ffmpeg_path = shutil.which('ffmpeg')
-    print(f"FFmpeg:         {'OK' if ffmpeg_path else 'NOT FOUND'}")
+    ffmpeg_path = get_ffmpeg_executable()
+    ffmpeg_source = "system" if shutil.which("ffmpeg") else "imageio-ffmpeg"
+    ffmpeg_status = f"OK ({ffmpeg_source})" if ffmpeg_path else "NOT FOUND"
+    print(f"FFmpeg:         {ffmpeg_status}")
 
     playlists_dir = Path(config.playlists_directory)
     if playlists_dir.exists() and playlists_dir.is_dir():
@@ -171,6 +174,8 @@ def main() -> None:
         config_ok = True
     except Exception as e:
         print(f"Configuration Error: {e}")
+        if "DISCORD_BOT_TOKEN" in str(e):
+            print(f"Set DISCORD_BOT_TOKEN in {config_path} or in the server environment.")
         if args.check_config:
             sys.exit(1)
 

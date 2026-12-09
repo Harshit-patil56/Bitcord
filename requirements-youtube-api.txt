@@ -1,0 +1,4 @@
+# Optional dependencies for YouTube Data API search, metadata, and OAuth.
+google-api-python-client>=2.100.0,<3.0.0
+google-auth>=2.20.0,<3.0.0
+google-auth-oauthlib>=1.1.0,<2.0.0

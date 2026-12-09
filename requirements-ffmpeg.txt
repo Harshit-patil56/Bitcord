@@ -1,0 +1,3 @@
+# Optional large bundled FFmpeg binary.
+# Install only when the host does not provide FFmpeg on PATH.
+imageio-ffmpeg>=0.5.1,<1.0.0

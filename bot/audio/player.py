@@ -22,6 +22,7 @@ from .voice import VoiceManager
 from .diagnostics import MeteredVolumeTransformer
 from .encrypted_voice import BitcordVoiceClient
 from .recommendations import MusicRecommendations
+from ..ffmpeg import require_ffmpeg_executable
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +105,7 @@ def _get_cookie_header() -> Optional[str]:
 class YTDLPPipeAudio(discord.FFmpegPCMAudio):
     """Pipes audio directly from yt-dlp to FFmpeg stdin to eliminate 403 Forbidden errors."""
     def __init__(self, url: str, seek_seconds: float = 0, before_options: Optional[str] = None, options: Optional[str] = '-vn'):
+        ffmpeg_executable = require_ffmpeg_executable()
         cmd = get_ytdlp_cmd() + [
             '--format', 'bestaudio/ba/b/best',
             '--no-playlist',
@@ -136,7 +138,13 @@ class YTDLPPipeAudio(discord.FFmpegPCMAudio):
         self.download_errors = collections.deque(maxlen=8)
         self.stderr_thread = threading.Thread(target=self._read_download_errors, daemon=True)
         self.stderr_thread.start()
-        super().__init__(self.ytdl_process.stdout, pipe=True, before_options=before_options, options=options)
+        super().__init__(
+            self.ytdl_process.stdout,
+            pipe=True,
+            before_options=before_options,
+            options=options,
+            executable=ffmpeg_executable,
+        )
 
     def _read_download_errors(self):
         for line in self.ytdl_process.stderr:
@@ -156,11 +164,13 @@ class YTDLPPipeAudio(discord.FFmpegPCMAudio):
         return data
 
     def cleanup(self):
-        super().cleanup()
-        if self.ytdl_process:
+        if hasattr(self, '_process'):
+            super().cleanup()
+        ytdl_process = getattr(self, 'ytdl_process', None)
+        if ytdl_process:
             try:
-                self.ytdl_process.kill()
-                self.ytdl_process.wait(timeout=1)
+                ytdl_process.kill()
+                ytdl_process.wait(timeout=1)
             except Exception:
                 pass
             self.ytdl_process = None
@@ -480,10 +490,12 @@ class GuildPlayer:
 
                 if track.source_type == SourceType.LOCAL_FILE:
                     source_uri = track.source_uri
+                    ffmpeg_executable = require_ffmpeg_executable()
                     audio_source = discord.FFmpegPCMAudio(
                         source_uri, 
                         before_options=before_options.strip() or None, 
-                        options=ffmpeg_options
+                        options=ffmpeg_options,
+                        executable=ffmpeg_executable,
                     )
                 elif track.source_type == SourceType.YOUTUBE:
                     # Pipe yt-dlp into FFmpeg with fast probing and wrap in jitter buffer
