@@ -59,6 +59,24 @@ env/
 *~
 AGENT.md
 
+# Local agent skills and design-check state
+.agents/
+.taste-skill/
+skills-lock.json
+
+# Unfinished landing page (kept local until separately validated)
+/index.html
+/assets/bitcord-site.css
+/assets/system.css
+/assets/system.js
+/assets/backgrounds/
+/assets/effects/
+/assets/icons/
+/assets/layout/
+/assets/moments/
+/assets/motion/
+/assets/ui/
+
 # OS
 .DS_Store
 Thumbs.db

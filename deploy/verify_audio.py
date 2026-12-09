@@ -1,5 +1,6 @@
 """Regression checks for buffer recovery, config overrides, and stereo Opus encoding."""
 import array
+import gc
 import math
 import os
 import sys
@@ -7,13 +8,55 @@ import threading
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import discord
 from bot.config import load_config
-from bot.audio.player import AudioBufferRecoveryTimeout, BufferedAudioSource, music_encoder_options
+from bot.ffmpeg import get_ffmpeg_executable, require_ffmpeg_executable
+from bot.audio.player import (
+    AudioBufferRecoveryTimeout,
+    BufferedAudioSource,
+    YTDLPPipeAudio,
+    music_encoder_options,
+)
+
+unraisable_errors = []
+previous_unraisable_hook = sys.unraisablehook
+sys.unraisablehook = unraisable_errors.append
+try:
+    with patch('bot.audio.player.require_ffmpeg_executable', side_effect=FileNotFoundError('missing')):
+        try:
+            YTDLPPipeAudio('https://example.invalid/audio')
+        except FileNotFoundError:
+            pass
+        else:
+            raise AssertionError('Missing FFmpeg was not reported during source setup')
+    gc.collect()
+finally:
+    sys.unraisablehook = previous_unraisable_hook
+assert not unraisable_errors, 'Failed FFmpeg initialization raised an error during cleanup'
+
+with patch('bot.ffmpeg.shutil.which', return_value='/usr/bin/ffmpeg'):
+    assert get_ffmpeg_executable() == '/usr/bin/ffmpeg'
+
+bundled_ffmpeg = ModuleType('imageio_ffmpeg')
+bundled_ffmpeg.get_ffmpeg_exe = lambda: '/venv/ffmpeg'
+with patch('bot.ffmpeg.shutil.which', return_value=None), patch.dict(
+    sys.modules, {'imageio_ffmpeg': bundled_ffmpeg}
+):
+    assert get_ffmpeg_executable() == '/venv/ffmpeg'
+
+with patch('bot.ffmpeg.shutil.which', return_value=None), patch.dict(
+    sys.modules, {'imageio_ffmpeg': None}
+):
+    try:
+        require_ffmpeg_executable()
+    except FileNotFoundError as error:
+        assert 'requirements-ffmpeg.txt' in str(error)
+    else:
+        raise AssertionError('Missing FFmpeg was not reported')
 
 
 class RecoveringSource(discord.AudioSource):

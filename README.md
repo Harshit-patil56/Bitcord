@@ -115,6 +115,10 @@ Public tracks may work without cookies. YouTube can still require authentication
 rate-limit a connection or reject playback. This bot cannot guarantee access to
 every video or bypass account restrictions.
 
+YouTube Data API search and OAuth features are optional. Install
+`requirements-youtube-api.txt` only when using `YOUTUBE_AUTH_MODE=oauth` or
+`token`; normal yt-dlp playback does not need Google API packages.
+
 If needed, export YouTube cookies in Netscape format from an account that can
 access the video. Save them as `data/cookies.txt`; refresh that file when they
 expire. Alternatively, before first setup, place the export in
@@ -163,23 +167,37 @@ Free service active; the endpoint does not guarantee 24/7 uptime.
 
 ## Wispbyte deployment
 
-Upload the ZIP for the `feature` branch and extract it in the server's Files
-area. GitHub's ZIP contains a top-level `Bitcord-feature` folder. In Wispbyte's
-Startup settings, set `PY_FILE` to `Bitcord-feature/main.py` and
-`REQUIREMENTS_FILE` to `Bitcord-feature/requirements.txt`; these paths are
-relative to `/home/container`. Leave `PY_PACKAGES` empty so Wispbyte installs
-the complete pinned dependency list from `requirements.txt`. If the extracted
-folder has a different name, use that name in both paths.
+For the flat Wispbyte ZIP, extract the archive contents directly into
+`/home/container`; `main.py`, `requirements.txt`, and `config.txt` should be
+visible together in Files. In [Startup settings](https://wispbyte.com/kb/startup-settings)
+set `PY_FILE` to `main.py`, `REQUIREMENTS_FILE` to `requirements.txt`, and leave
+`PY_PACKAGES` empty. These paths match Wispbyte's startup command, which checks
+for `/home/container/${REQUIREMENTS_FILE}` and launches `/home/container/${PY_FILE}`.
+Set the Startup environment variable `PIP_NO_CACHE_DIR=1` to avoid retaining
+pip's download cache. The console log showed pip running out of disk while
+downloading requirements; the startup template then continued into Python,
+which explains the follow-up missing-`tinytag` crash. If the disk is already
+full, remove `/home/container/.cache/pip` if present in Files, or ask Wispbyte
+support to clear/expand the server disk before retrying.
+The ZIP's `config.txt` contains a blank `DISCORD_BOT_TOKEN=` entry. Edit that
+file in Wispbyte and add your newly rotated token after `=`. Never include a
+real token in a ZIP or upload it in chat. The core requirements omit the large
+`imageio-ffmpeg` download that exhausted disk in the supplied log; playback
+uses system FFmpeg when available and falls back to the optional bundled
+binary. The startup diagnostics identify which FFmpeg source was found. Install
+`requirements-ffmpeg.txt` only if diagnostics say `FFmpeg: NOT FOUND` and the
+server has enough free disk. See Wispbyte's [Music Bots guide](https://wispbyte.com/kb/music-bots).
 
-Set `DISCORD_BOT_TOKEN` in Wispbyte's environment variables (recommended), or
-copy `Bitcord-feature/config.example.txt` to `Bitcord-feature/config.txt` and
-add the token there. The config file is resolved beside `main.py`, even though
-the startup command runs from `/home/container`. Never include a real token in
-the ZIP or upload it in chat. Check the console for successful dependency
-installation and `FFmpeg: OK`.
-Wispbyte's Python runtime version and FFmpeg availability are controlled by its
-server image; confirm outbound UDP to Discord voice servers with Wispbyte
-support before expecting music playback.
+The bot uses legacy text-prefix commands as well as slash commands, so enable
+**Message Content Intent** in the Discord Developer Portal under **Bot >
+Privileged Gateway Intents**. The supplied log's privileged-intent rejection is
+consistent with this intent not being enabled; save the portal setting and
+restart the server.
+
+If Discord login later fails with HTTP 429 or Cloudflare 1015, that is separate
+from file configuration. Wispbyte documents shared-node Discord rate limits
+[here](https://wispbyte.com/kb/discord-rate-limits); app settings cannot remove
+a host IP block. Contact Wispbyte support if that happens.
 
 ## Verification
 
@@ -196,6 +214,8 @@ python deploy/verify_panel.py
 python deploy/verify_render.py
 python deploy/verify_optional_youtube.py
 python deploy/verify_config_path.py
+python deploy/verify_wispbyte_config.py
+python deploy/verify_wispbyte_import.py
 python deploy/check_release.py
 ```
 
