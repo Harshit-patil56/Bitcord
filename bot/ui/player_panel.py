@@ -57,7 +57,7 @@ class NowPlayingView(discord.ui.View):
         current = await player.queue.current()
         active = player.state.name in {'PLAYING', 'PAUSED'} and current
         status = 'Paused' if player.state.name == 'PAUSED' else 'Now playing'
-        embed = discord.Embed(title=status if active else 'Ready to play', color=0x22D3EE)
+        embed = discord.Embed(title=status if active else 'Ready to play', color=0xFA2D48)
         embed.set_author(name='BITCORD  /  MUSIC')
         if active:
             title = discord.utils.escape_markdown(current.title[:180])
@@ -178,7 +178,7 @@ class NowPlayingView(discord.ui.View):
     @discord.ui.button(label='Queue', emoji='📋', custom_id='bitcord:queue', row=2)
     async def show_queue(self, interaction, button):
         tracks = await self.player.queue.upcoming()
-        embed = discord.Embed(title='Up next', color=0x22D3EE,
+        embed = discord.Embed(title='Up next', color=0xFA2D48,
             description='\n'.join(f'{i}. {track_line(t)}' for i, t in enumerate(tracks[:10], 1)) or 'Your queue is empty.')
         embed.set_footer(text=f'{len(tracks)} upcoming tracks · Manual requests play before recommendations')
         await interaction.response.send_message(embed=embed, ephemeral=True)
@@ -186,7 +186,7 @@ class NowPlayingView(discord.ui.View):
     @discord.ui.button(label='Similar songs', emoji='✨', custom_id='bitcord:suggestions', row=2)
     async def show_suggestions(self, interaction, button):
         tracks = [t for t in await self.player.queue.upcoming() if t.metadata.get('recommended')]
-        embed = discord.Embed(title='Similar songs', color=0x22D3EE,
+        embed = discord.Embed(title='Similar songs', color=0xFA2D48,
             description='\n'.join(track_line(t) for t in tracks[:3]) or self.player.recommendation_status)
         embed.set_footer(text='Recommended songs are automatically queued after your requests when autoplay is on.')
         await interaction.response.send_message(embed=embed, ephemeral=True)
