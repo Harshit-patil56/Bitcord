@@ -13,7 +13,7 @@ async def apply_branding(bot):
     if not bot.user or not avatar.exists():
         return
     image = avatar.read_bytes()
-    revision = hashlib.sha256(b"Bitcord-v1" + image).hexdigest()
+    revision = hashlib.sha256(b"Bitcord-v2-pink" + image).hexdigest()
     marker = bot.config.data_directory / "branding.sha256"
     if marker.exists() and marker.read_text().strip() == revision and bot.user.name == "Bitcord":
         return
